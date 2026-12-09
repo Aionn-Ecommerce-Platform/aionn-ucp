@@ -1,0 +1,12 @@
+.git
+.github
+.gradle
+.idea
+.vscode
+**/build
+*.log
+*.tmp
+.env
+.env.*
+!.env.example
+Dockerfile

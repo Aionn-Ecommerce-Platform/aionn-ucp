@@ -1,0 +1,86 @@
+# Aionn UCP Adapter
+
+Standalone Universal Commerce Protocol adapter for the Aionn commerce platform.
+
+The adapter owns UCP protocol models, discovery, schema validation, checkout sessions,
+identity links and webhook delivery. It talks to the commerce backend only through the
+internal `/internal/ucp/**` API and never accesses the commerce database.
+
+## Architecture
+
+```text
+Internet / AI agent
+        |
+  ucp.example.com
+        |
+  aionn-ucp  (this service)
+        |
+  COMMERCE_BASE_URL (/internal/ucp/**)
+        |
+  aionn-modulith-backend
+```
+
+Order lifecycle events are forwarded by the backend to:
+
+```text
+POST /internal/ucp/events
+```
+
+## Local development
+
+The build uses a composite build when `../aionn-modulith-backend` exists, so shared
+modules are compiled from source. Otherwise it resolves the published packages from
+GitHub Packages (`com.aionn:shared-*`).
+
+```bash
+./gradlew bootRun
+```
+
+Required local environment:
+
+```bash
+UCP_POSTGRES_HOST=localhost
+UCP_POSTGRES_PORT=5434
+UCP_POSTGRES_DB=aionn_ucp
+UCP_POSTGRES_USER=postgres
+UCP_POSTGRES_PASSWORD=postgres
+REDIS_HOST=localhost
+REDIS_PORT=6381
+REDIS_PASSWORD=...
+COMMERCE_BASE_URL=http://localhost:8080
+COMMERCE_INTERNAL_TOKEN=dev-internal-token
+UCP_INTERNAL_TOKEN=dev-internal-token
+UCP_REQUIRE_HTTPS=false
+UCP_REST_ENDPOINT=http://localhost:8081/ucp/v1
+```
+
+## Production settings
+
+See `.env.example`. At minimum:
+
+- `UCP_REST_ENDPOINT=https://ucp.<domain>/ucp/v1`
+- `UCP_REQUIRE_HTTPS=true`
+- `SERVER_FORWARD_HEADERS_STRATEGY=framework`
+- `COMMERCE_INTERNAL_TOKEN` must match the backend `INTERNAL_UCP_TOKEN`
+- `UCP_INTERNAL_TOKEN` protects the event endpoint
+- `UCP_WEBHOOK_SECRET` and Ed25519 signing keys for platform consumers
+- `UCP_PLATFORM_API_KEYS` for platform/agent access
+
+## Database
+
+- Own database or schema (`aionn_ucp`).
+- Flyway migration: `src/main/resources/db/V1.0__init_ucp_schema.sql`.
+- Tables: `ucp_checkout_sessions`, `ucp_identity_links`,
+  `ucp_webhook_deliveries`, `shedlock`.
+- Do not point this service at the commerce database.
+
+## Docker
+
+```bash
+docker build \
+  --build-arg GITHUB_ACTOR=<actor> \
+  --secret id=github_token,src=<token-file> \
+  -t aionn-ucp .
+```
+
+The token needs `read:packages` for the shared modules published on GitHub Packages.

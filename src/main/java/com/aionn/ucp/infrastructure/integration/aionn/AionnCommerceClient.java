@@ -1,0 +1,197 @@
+package com.aionn.ucp.infrastructure.integration.aionn;
+
+import com.aionn.ucp.application.port.out.commerce.AddressLookupPort;
+import com.aionn.ucp.application.port.out.commerce.AgentCredentialPort;
+import com.aionn.ucp.application.port.out.commerce.CartOperationsPort;
+import com.aionn.ucp.application.port.out.commerce.CatalogQueryPort;
+import com.aionn.ucp.application.port.out.commerce.CheckoutQuotePort;
+import com.aionn.ucp.application.port.out.commerce.OrderPlacementPort;
+import com.aionn.ucp.application.port.out.commerce.OrderSnapshotQueryPort;
+import com.aionn.ucp.application.port.out.commerce.PricingQueryPort;
+import com.aionn.ucp.application.port.out.commerce.UserRoleQueryPort;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
+import org.springframework.stereotype.Component;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+@Component
+@RequiredArgsConstructor
+public class AionnCommerceClient {
+
+    private final RestClient commerceRestClient;
+
+    public List<CatalogQueryPort.ProductView> search(CatalogQueryPort.SearchCriteria criteria) {
+        return commerceRestClient.post()
+                .uri("/internal/ucp/catalog/search")
+                .body(criteria)
+                .retrieve()
+                .body(new org.springframework.core.ParameterizedTypeReference<>() {
+                });
+    }
+
+    public Optional<CatalogQueryPort.ProductView> findCatalog(String id) {
+        try {
+            return Optional.ofNullable(commerceRestClient.get()
+                    .uri("/internal/ucp/catalog/{id}", id)
+                    .retrieve()
+                    .body(CatalogQueryPort.ProductView.class));
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode().value() == 404) {
+                return Optional.empty();
+            }
+            throw ex;
+        }
+    }
+
+    public CatalogQueryPort.LookupResult lookup(List<String> ids) {
+        return commerceRestClient.post()
+                .uri("/internal/ucp/catalog/lookup")
+                .body(ids)
+                .retrieve()
+                .body(CatalogQueryPort.LookupResult.class);
+    }
+
+    public Map<String, PricingQueryPort.SkuPricing> resolvePricing(List<String> skuIds) {
+        return commerceRestClient.post()
+                .uri("/internal/ucp/pricing/resolve")
+                .body(skuIds)
+                .retrieve()
+                .body(new org.springframework.core.ParameterizedTypeReference<>() {
+                });
+    }
+
+    public Optional<CartOperationsPort.CartSnapshot> findCart(String cartId) {
+        try {
+            return Optional.ofNullable(commerceRestClient.get()
+                    .uri("/internal/ucp/carts/{cartId}", cartId)
+                    .retrieve()
+                    .body(CartOperationsPort.CartSnapshot.class));
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode().value() == 404) {
+                return Optional.empty();
+            }
+            throw ex;
+        }
+    }
+
+    public CartOperationsPort.CartSnapshot saveCart(String cartId, String userId,
+            Map<String, Integer> items) {
+        return commerceRestClient.post()
+                .uri("/internal/ucp/carts/{cartId}", cartId)
+                .body(new CartSaveRequest(userId, items))
+                .retrieve()
+                .body(CartOperationsPort.CartSnapshot.class);
+    }
+
+    public CartOperationsPort.CartSnapshot clearCart(String cartId, String userId) {
+        return commerceRestClient.delete()
+                .uri(uri -> uri.path("/internal/ucp/carts/{cartId}").queryParam("userId", userId).build(cartId))
+                .retrieve()
+                .body(CartOperationsPort.CartSnapshot.class);
+    }
+
+    public CheckoutQuotePort.Quote quote(CheckoutQuotePort.QuoteRequest request) {
+        return commerceRestClient.post()
+                .uri("/internal/ucp/checkout/quote")
+                .body(request)
+                .retrieve()
+                .body(CheckoutQuotePort.Quote.class);
+    }
+
+    public OrderPlacementPort.PlacedOrder place(OrderPlacementPort.PlaceCommand command) {
+        return commerceRestClient.post()
+                .uri("/internal/ucp/orders/headless")
+                .body(command)
+                .retrieve()
+                .body(OrderPlacementPort.PlacedOrder.class);
+    }
+
+    public Optional<OrderSnapshotQueryPort.OrderSnapshot> findOrder(String orderId) {
+        try {
+            return Optional.ofNullable(commerceRestClient.get()
+                    .uri("/internal/ucp/orders/{orderId}", orderId)
+                    .retrieve()
+                    .body(OrderSnapshotQueryPort.OrderSnapshot.class));
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode().value() == 404) {
+                return Optional.empty();
+            }
+            throw ex;
+        }
+    }
+
+    public Optional<AddressLookupPort.ResolvedAddress> resolveAddress(String countryCode,
+            String province, String locality) {
+        try {
+            return Optional.ofNullable(commerceRestClient.get()
+                    .uri(uri -> uri.path("/internal/ucp/address/resolve")
+                            .queryParam("countryCode", countryCode)
+                            .queryParam("province", province)
+                            .queryParam("locality", locality)
+                            .build())
+                    .retrieve()
+                    .body(AddressLookupPort.ResolvedAddress.class));
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode().value() == 404) {
+                return Optional.empty();
+            }
+            throw ex;
+        }
+    }
+
+    public Optional<AgentCredentialPort.AgentCredential> authenticateAgent(String apiKey) {
+        try {
+            return Optional.ofNullable(commerceRestClient.post()
+                    .uri("/internal/ucp/agents/authenticate")
+                    .header("X-UCP-Api-Key", apiKey)
+                    .retrieve()
+                    .body(AgentCredentialPort.AgentCredential.class));
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode().value() == 401) {
+                return Optional.empty();
+            }
+            throw ex;
+        }
+    }
+
+    public boolean hasRole(String userId, String role) {
+        RoleResponse response = commerceRestClient.get()
+                .uri("/internal/ucp/users/{userId}/roles/{role}", userId, role)
+                .retrieve()
+                .body(RoleResponse.class);
+        return response != null && response.allowed();
+    }
+
+    public Optional<AuthUser> authenticateBuyer(String authorization) {
+        try {
+            return Optional.ofNullable(commerceRestClient.get()
+                    .uri("/internal/ucp/auth/me")
+                    .header(HttpHeaders.AUTHORIZATION, authorization)
+                    .retrieve()
+                    .body(AuthUser.class));
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode().value() == 401 || ex.getStatusCode().value() == 403) {
+                return Optional.empty();
+            }
+            throw ex;
+        }
+    }
+
+    public record CartSaveRequest(String userId, Map<String, Integer> items) {
+    }
+
+    public record RoleResponse(boolean allowed) {
+    }
+
+    public record AuthUser(String userId, List<String> roles) {
+        public Set<String> roleSet() {
+            return roles == null ? Set.of() : Set.copyOf(roles);
+        }
+    }
+}

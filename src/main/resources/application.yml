@@ -1,0 +1,58 @@
+server:
+  port: ${SERVER_PORT:8081}
+  shutdown: graceful
+  forward-headers-strategy: ${SERVER_FORWARD_HEADERS_STRATEGY:framework}
+
+spring:
+  application:
+    name: aionn-ucp
+  config:
+    import: classpath:application-ucp.yml
+  datasource:
+    url: jdbc:postgresql://${UCP_POSTGRES_HOST:localhost}:${UCP_POSTGRES_PORT:5432}/${UCP_POSTGRES_DB:aionn_ucp}
+    username: ${UCP_POSTGRES_USER:postgres}
+    password: ${UCP_POSTGRES_PASSWORD:postgres}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+  flyway:
+    enabled: ${FLYWAY_ENABLED:true}
+    locations: classpath:db
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${UCP_REDIS_DATABASE:1}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:3s}
+      timeout: ${REDIS_COMMAND_TIMEOUT:5s}
+
+commerce:
+  base-url: ${COMMERCE_BASE_URL:http://localhost:8080}
+  internal-token: ${COMMERCE_INTERNAL_TOKEN:dev-internal-token}
+  connect-timeout-ms: ${COMMERCE_CONNECT_TIMEOUT_MS:3000}
+  read-timeout-ms: ${COMMERCE_READ_TIMEOUT_MS:10000}
+
+internal:
+  ucp:
+    token: ${UCP_INTERNAL_TOKEN:dev-internal-token}
+
+security:
+  idempotency:
+    enabled: ${IDEMPOTENCY_ENABLED:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
