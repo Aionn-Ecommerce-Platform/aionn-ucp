@@ -62,7 +62,8 @@ See `.env.example`. At minimum:
 - `UCP_REQUIRE_HTTPS=true`
 - `SERVER_FORWARD_HEADERS_STRATEGY=framework`
 - `COMMERCE_INTERNAL_TOKEN` must match the backend `INTERNAL_UCP_TOKEN`
-- `UCP_INTERNAL_TOKEN` protects the event endpoint
+- `UCP_INTERNAL_TOKEN` protects the event endpoint and must also match the backend
+  `INTERNAL_UCP_TOKEN`
 - `UCP_WEBHOOK_SECRET` and Ed25519 signing keys for platform consumers
 - `UCP_PLATFORM_API_KEYS` for platform/agent access
 
