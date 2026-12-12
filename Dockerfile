@@ -29,6 +29,6 @@ ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75.0 -XX:+ExitOnOutOfMemoryError" \
     SERVER_PORT=8081
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-    CMD curl --fail --silent http://127.0.0.1:8081/actuator/health/readiness || exit 1
+    CMD curl --fail --silent "http://127.0.0.1:8081${MANAGEMENT_ENDPOINTS_WEB_BASE_PATH:-/actuator}/health/readiness" || exit 1
 
 ENTRYPOINT ["java", "-jar", "/app/ucp.jar"]
