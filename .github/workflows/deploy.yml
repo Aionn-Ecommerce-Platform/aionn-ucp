@@ -31,7 +31,7 @@ env:
   ECR_REPOSITORY: aionn/ucp
   IMAGE_PARAMETER: /aionn-staging/ucp-image
   INSTANCE_PARAMETER: /aionn-staging/ucp-instance-id
-  HEALTH_URL: https://api.tuantranpro.id.vn/ucp/actuator/health/readiness
+  HEALTH_URL: https://api.tuantranpro.id.vn/.well-known/ucp
 
 jobs:
   deploy:
