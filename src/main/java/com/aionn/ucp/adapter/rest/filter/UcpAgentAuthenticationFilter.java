@@ -32,14 +32,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Authenticates the UCP platform/agent on {@code /ucp/**} separately from the buyer JWT.
- * Buyer present: validate/record the platform key, buyer stays principal.
- * Agent key: resolves through {@link AgentCredentialPort} and acts as its owner, with the
- * granted scopes enforced per capability.
- * Platform key: sets {@code ROLE_UCP_PLATFORM} and the platform principal.
- * No buyer + missing/invalid key: 401. Catalog stays public.
- */
 @Component
 public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
 
@@ -103,13 +95,15 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
             return;
         }
 
-        // Neither credential source is wired (tests/standalone): keep the historical pass-through.
+        // Neither credential source is wired (tests/standalone): keep the historical
+        // pass-through.
         if (platformKeys.isEmpty() && agentCredentialPort == null) {
             filterChain.doFilter(request, response);
             return;
         }
 
-        // Buyer already authenticated; still record a supplied platform key for observability.
+        // Buyer already authenticated; still record a supplied platform key for
+        // observability.
         var existing = SecurityContextHolder.getContext().getAuthentication();
         boolean buyerAuthenticated = existing != null && existing.isAuthenticated()
                 && !"anonymousUser".equals(existing.getPrincipal());
@@ -130,7 +124,8 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
             return;
         }
 
-        // Agent identities are the preferred credential source. Platform API keys remain
+        // Agent identities are the preferred credential source. Platform API keys
+        // remain
         // supported for pre-provisioned platform integrations.
         AgentCredentialPort.AgentCredential agent = authenticateAgent(apiKey.trim());
         if (agent != null) {
@@ -214,7 +209,9 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
         request.setAttribute(ATTR_PLATFORM_ID, platformId);
     }
 
-    /** Constant-time lookup so the response doesn't reveal a matching key prefix. */
+    /**
+     * Constant-time lookup so the response doesn't reveal a matching key prefix.
+     */
     private String lookupPlatform(String candidate) {
         String matched = null;
         byte[] cand = candidate.getBytes(StandardCharsets.UTF_8);

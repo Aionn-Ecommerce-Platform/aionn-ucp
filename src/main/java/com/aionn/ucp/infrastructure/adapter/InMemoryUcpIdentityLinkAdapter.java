@@ -14,11 +14,6 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/**
- * In-memory thread-safe adapter implementation for UcpIdentityLinkPort.
- * Keys identity links by a collision-free structured key (platformId,
- * platformSubject).
- */
 @Component
 public class InMemoryUcpIdentityLinkAdapter implements UcpIdentityLinkPort {
 

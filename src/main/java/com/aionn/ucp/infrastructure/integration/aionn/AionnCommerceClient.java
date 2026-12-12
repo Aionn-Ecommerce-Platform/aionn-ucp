@@ -8,7 +8,6 @@ import com.aionn.ucp.application.port.out.commerce.CheckoutQuotePort;
 import com.aionn.ucp.application.port.out.commerce.OrderPlacementPort;
 import com.aionn.ucp.application.port.out.commerce.OrderSnapshotQueryPort;
 import com.aionn.ucp.application.port.out.commerce.PricingQueryPort;
-import com.aionn.ucp.application.port.out.commerce.UserRoleQueryPort;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.client.RestClient;

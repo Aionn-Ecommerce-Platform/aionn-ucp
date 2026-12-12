@@ -22,11 +22,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/**
- * Controller exposing canonical UCP Checkout REST endpoints.
- * Handles create, read, update, complete, and cancel operations for checkout
- * sessions.
- */
 @RestController
 @RequestMapping("/ucp/v1/checkout-sessions")
 @RequiredArgsConstructor

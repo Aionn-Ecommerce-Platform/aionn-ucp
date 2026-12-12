@@ -28,10 +28,6 @@ public class DiscoveryController {
                         @Autowired(required = false) UcpSigningPort signingPort) {
                 String version = properties != null ? properties.version() : BusinessProfileResponse.PROTOCOL_VERSION;
                 UcpProperties.Capabilities caps = (properties != null) ? properties.capabilities() : null;
-
-                // Only advertise a REST endpoint when one is explicitly configured —
-                // an empty or missing value would publish a wrong, unreachable URL to
-                // every UCP agent that reads the discovery document.
                 String endpoint = properties != null ? properties.restEndpoint() : null;
                 if (endpoint == null || endpoint.isBlank()) {
                         caps = null; // cannot advertise services without a real endpoint
@@ -40,8 +36,7 @@ public class DiscoveryController {
                 Map<String, Object> services = buildServices(caps, version, endpoint);
                 Map<String, Object> capabilities = buildCapabilities(caps, version);
 
-                List<Map<String, Object>> signingKeys =
-                                signingPort == null ? List.of() : signingPort.publicJwks();
+                List<Map<String, Object>> signingKeys = signingPort == null ? List.of() : signingPort.publicJwks();
                 profile = BusinessProfileResponse.of(version, services, capabilities, Map.of(), signingKeys);
                 validator.validate(new ObjectMapper().valueToTree(profile));
         }
@@ -101,9 +96,6 @@ public class DiscoveryController {
         }
 
         private static String schemaUrl(String version, String path) {
-                // Canonical schema prefix the pinned contract uses for its $refs
-                // (/schemas/, not a versioned path) — keeps the discovery URLs
-                // resolvable against the same bundle the wire validates.
                 return UcpProtocolConstants.SCHEMA_PREFIX + path;
         }
 
@@ -117,8 +109,6 @@ public class DiscoveryController {
 
         @GetMapping(value = "/.well-known/ucp", produces = MediaType.APPLICATION_JSON_VALUE)
         public BusinessProfileResponse getProfile() {
-                // Advertise no commerce services until their complete protocol flows are
-                // available.
                 return profile;
         }
 }

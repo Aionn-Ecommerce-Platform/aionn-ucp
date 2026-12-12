@@ -23,7 +23,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-/** UCP Identity Linking endpoints (dev.ucp.common.identity_linking), keyed by platformId/platformSubject. */
 @RestController
 @RequestMapping("/ucp/v1/identity/links")
 @RequiredArgsConstructor

@@ -16,11 +16,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/**
- * Controller exposing canonical UCP Catalog REST endpoints.
- * Provides search, batch lookup, and single-product retrieval without leaking
- * internal catalog domain types.
- */
 @RestController
 @RequestMapping("/ucp/v1/catalog")
 @RequiredArgsConstructor

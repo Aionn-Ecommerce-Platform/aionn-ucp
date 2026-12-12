@@ -5,9 +5,6 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/**
- * Domain record representing an active or completed UCP checkout session.
- */
 public record UcpCheckoutSession(
         String id,
         String userId,
@@ -36,10 +33,6 @@ public record UcpCheckoutSession(
         fulfillment = fulfillment != null ? Collections.unmodifiableMap(new LinkedHashMap<>(fulfillment)) : null;
     }
 
-    /**
-     * Backward-compatible constructor for callers predating the payment /
-     * fulfillment / voucher fields — a session created this way carries none.
-     */
     public UcpCheckoutSession(
             String id,
             String userId,
