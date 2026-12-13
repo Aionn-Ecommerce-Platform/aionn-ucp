@@ -3,7 +3,6 @@ package com.aionn.ucp.infrastructure.config;
 import com.aionn.ucp.infrastructure.integration.aionn.CommerceClientProperties;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.stereotype.Component;
@@ -17,10 +16,8 @@ public class UcpProductionConfigurationValidator {
 
     private final UcpProperties properties;
     private final CommerceClientProperties commerceProperties;
+    private final InternalUcpProperties internalUcpProperties;
     private final Environment environment;
-
-    @Value("${internal.ucp.token:}")
-    private String internalToken;
 
     @PostConstruct
     void validate() {
@@ -55,7 +52,8 @@ public class UcpProductionConfigurationValidator {
             errors.add("COMMERCE_INTERNAL_TOKEN must be set to a non-default value in production");
         }
 
-        if (internalToken == null || internalToken.isBlank() || "dev-internal-token".equals(internalToken)) {
+        if (internalUcpProperties.token() == null || internalUcpProperties.token().isBlank()
+                || "dev-internal-token".equals(internalUcpProperties.token())) {
             errors.add("UCP_INTERNAL_TOKEN must be set to a non-default value in production");
         }
 
