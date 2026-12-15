@@ -101,6 +101,8 @@ class RestClientUcpWebhookDispatcherTest {
                 assertThat(dispatcher.dispatch("http://192.168.1.1/webhook", event)).isFalse();
                 assertThat(dispatcher.dispatch("http://172.16.0.1/webhook", event)).isFalse();
                 assertThat(dispatcher.dispatch("http://169.254.169.254/latest/meta-data", event)).isFalse();
+                assertThat(dispatcher.dispatch("http://[fd00:ec2::254]/hook", event)).isFalse();
+                assertThat(dispatcher.dispatch("http://[::1]/webhook", event)).isFalse();
                 assertThat(dispatcher.dispatch("ftp://example.com/webhook", event)).isFalse();
                 assertThat(dispatcher.dispatch("://invalid-uri", event)).isFalse();
                 assertThat(dispatcher.dispatch("http://this-host-does-not-exist.invalid/webhook", event)).isFalse();

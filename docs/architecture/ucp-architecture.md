@@ -40,11 +40,13 @@ post-purchase operations. UCP standardizes how external platforms interact with
 those decisions; it does not transfer business-rule ownership to the agent.
 
 A payment handler is a specification that connects platform, business, and any
-handler-specific participant; it is not one universal Aionn-to-PSP API. In the
-common three-phase flow, Aionn advertises handler configuration, the platform
-acquires an opaque payment instrument from a credential provider or tokenizer,
-then submits it to Aionn. The `payment` module remains responsible for processing
-that instrument through Aionn's backend PSP integration.
+handler-specific participant; it is not one universal Aionn-to-PSP API. The
+current adapter advertises an empty `payment_handlers` map in discovery and does
+not implement handler-specific opaque instrument acquisition or tokenization.
+Checkout completion only extracts a handler/type identifier from the submitted
+`payment.instruments` entry and passes it to the backend as `paymentMethodId`;
+the `payment` module remains responsible for all payment processing through
+Aionn's backend PSP integration.
 
 ## 2. Repository structure
 
@@ -191,12 +193,14 @@ sequenceDiagram
     U-->>P: UCP response
 ```
 
-Runtime validation never fetches remote schemas: `PinnedUcpSchemaValidator`
-resolves only the pinned classpath bundle with `https://ucp.dev/schemas/`
-authority binding and rejects path traversal. Outbound webhooks and optional
-HTTP Message Signatures use the configured Ed25519/HMAC signing material and
-Webhook URLs are checked against SSRF rules (no loopback, private, link-local,
-or metadata destinations).
+Runtime response validation never fetches remote schemas:
+`PinnedUcpSchemaValidator` resolves only the pinned classpath bundle with
+`https://ucp.dev/schemas/` authority binding and rejects path traversal.
+Inbound request validation is DTO/Bean Validation, not canonical schema
+validation. Outbound webhooks and optional HTTP Message Signatures use the
+configured Ed25519/HMAC signing material, and webhook URLs are checked against
+SSRF rules (no loopback, IPv4/IPv6 private or unique-local, link-local, or
+metadata destinations).
 
 The UCP HTTP interface is server-to-server. Browser CORS is not part of this
 transport contract. Discovery is implemented by `DiscoveryController` at
@@ -250,15 +254,17 @@ which already coordinates catalog pricing, stock, promotion, payment, and order
 state. UCP must not independently reserve stock or authorize payment and then
 also invoke that orchestration, because doing so would duplicate side effects.
 
-During `complete`, UCP resolves the selected payment handler from the `payment`
-block (`handler_id`, then `type`, falling back to `cod`) and the selected
+During `complete`, UCP inspects the `payment.instruments` list in the stored
+checkout request (preferring `selected=true`, otherwise the first entry) and
+reads `handler_id`, then `type`, falling back to `cod`. It resolves the selected
 shipping destination, reserves the session in `completing` state with a
 compare-and-set update, then calls `OrderPlacementPort.placeHeadless(...)` with
-the checkout ID as the idempotency key. On success it stores the order ID and
-moves the session to `completed`; replaying `complete` returns the stored
-completed session. UCP does not exchange or persist raw payment instruments;
-the commerce payment/order modules own authorization, capture, cancellation,
-and refund semantics.
+the checkout ID as the idempotency key. `PlaceCommand` carries only
+`paymentMethodId`; no opaque instrument or credential field is handed to the
+backend through this path. On success it stores the order ID and moves the
+session to `completed`; replaying `complete` returns the stored completed
+session. The commerce payment/order modules own authorization, capture,
+cancellation, refund, pricing and stock semantics.
 
 ## 6. Ownership boundaries
 
@@ -269,7 +275,7 @@ and refund semantics.
 | Available and reserved stock | `inventory` | Request reservation/commit/release |
 | Voucher and discount rules | `promotion` | Expose negotiated discount extension |
 | Shipment and rate truth | `shipping` | Expose fulfillment choices and lifecycle |
-| Payment and refund truth | `payment` | Map submitted handler instruments into internal payment commands |
+| Payment and refund truth | `payment` | Pass selected handler/type as `paymentMethodId`; opaque instrument handoff is not implemented yet |
 | User, address and OAuth consent | `identity` | Implement identity-linking protocol boundary |
 | Customer communications | `notification` | Trigger through internal events |
 | Negotiated capabilities | `ucp` | Own negotiation result and protocol context |
@@ -295,11 +301,12 @@ Persist only state required for correctness, auditing, retries, or protocol
 reconstruction. Product, stock, payment, and order state remains in its owning
 module.
 
-Raw payment credentials and opaque instruments must never be written to
-checkout sessions, snapshots, outbox records, logs, traces, or integration
-events. UCP persistence retains only the normalized UCP payment block and the
-selected handler/type identifier that is passed to the backend as
-`paymentMethodId`.
+The current adapter stores the submitted UCP `payment` map in the checkout
+session JSONB column without stripping nested credential fields, and the
+selected handler/type identifier is passed to the backend as `paymentMethodId`.
+Integrators must not submit raw card data, tokens, or other secrets in the
+`payment` block until field sanitization/redaction is implemented. Raw
+credentials must never appear in logs, traces, or integration events.
 
 Fetched platform profiles and schemas are pinned resources rather than
 unbounded source-of-truth tables. Runtime validation is performed offline
@@ -359,10 +366,13 @@ compatibility project rather than silently following `latest` or a branch.
 
 Runtime validation uses the Java JSON Schema validator with an offline resolver
 over the pinned classpath assets (authority-bound to `https://ucp.dev/schemas/`).
+It validates outgoing catalog, cart, checkout, and order responses plus the
+startup discovery profile. Inbound requests use DTO binding and Bean Validation
+rather than the canonical schema validator, and identity-link responses are
+returned from the identity service without schema validation.
 `PinnedUcpContractBundleTest` verifies bundle provenance and checksums, while
 `PinnedUcpSchemaValidatorTest` and `PinnedBusinessProfileValidatorTest` cover
-schema and discovery validation. Handwritten DTO validation is not sufficient
-on its own; the canonical upstream schemas remain the source of truth.
+schema and discovery validation.
 
 ## 10. Verification strategy
 
@@ -419,8 +429,9 @@ flowchart LR
 ```
 
 The coupling that remains is the versioned internal HTTP contract. Keep the
-request/response DTOs aligned with the backend ports, validate every payload
-against the pinned UCP schemas, and keep transport concerns out of the domain
-model so future contract changes stay localized. Operational health is exposed
-at `/actuator/health` and `/actuator/health/readiness`; Prometheus metrics are
-protected by `UCP_METRICS_TOKEN`.
+request/response DTOs aligned with the backend ports, validate the outbound
+payloads that use `UcpSchemaValidationPort` against the pinned UCP schemas,
+continue inbound DTO/Bean Validation, and keep transport concerns out of the
+domain model so future contract changes stay localized. Operational health is
+exposed at `/actuator/health` and `/actuator/health/readiness`; Prometheus
+metrics are protected by `UCP_METRICS_TOKEN`.

@@ -21,7 +21,7 @@ The Universal Commerce Protocol (UCP) adapter (`aionn-ucp`) is a standalone **in
 
 ## 2. Capability Matrix
 
-UCP discovery (`/.well-known/ucp`) advertises only capabilities that are fully implemented and enabled via configuration (`aionn.ucp.capabilities.*`).
+UCP discovery (`/.well-known/ucp`) advertises only capabilities that are fully implemented and enabled via configuration (`aionn.ucp.capabilities.*`). Every capability row also requires a nonblank `UCP_REST_ENDPOINT`; when the endpoint is blank, discovery returns no services or capabilities regardless of the flags. The current discovery profile publishes an empty `payment_handlers` map.
 
 ### Core Capabilities
 
@@ -54,8 +54,8 @@ The following extensions exist in UCP specifications but are not advertised by A
 - **Cart:** Full CRUD lifecycle, strict IDOR ownership checks, repricing via catalog/pricing ports, minor-unit conversions, offline schema validation.
 - **Checkout:** Ephemeral session coordination (`UcpCheckoutSession`), incomplete session reuse, delegation to `OrderPlacementPort.placeHeadless(...)` for inventory reservation and payment processing.
 - **Catalog:** Filtered pagination, minor-unit price range queries, batch SKU lookup, variant availability mapping.
-- **Authentication:** Buyer JWT, agent API key (`AgentCredentialPort` → `agent_identities`, hashed key/status/expiry) and provisioned platform keys. Agent keys act as their owner; platform keys must resolve a subject through a durable identity link (`X-UCP-Subject`) or remain an isolated platform guest.
-- **Authorization:** Capability-scoped enforcement (`UcpScopePolicy`) with `403 insufficient_scope`; legacy permission names are accepted and `scope:basic` expands to read-only access.
+- **Authentication:** Buyer JWT (`UcpBuyerAuthenticationFilter` via backend `/internal/ucp/auth/me`), agent API key (`AgentCredentialPort` → `agent_identities`, hashed key/status/expiry) and provisioned platform keys. Agent keys act as their owner; platform keys must resolve a subject through a durable identity link (`X-UCP-Subject`) or remain an isolated platform guest.
+- **Authorization:** `UcpScopePolicy` (with `403 insufficient_scope`; legacy permission names accepted and `scope:basic` expanding to read-only access) is enforced for **agent API keys only**. Provisioned platform keys bypass this policy and are bounded by their configured platform/identity link; buyer JWTs use resource ownership checks and admin/staff role rejection for checkout completion.
 - **Identity Linking:** External `platformId` + `platformSubject` composite key binding with active/revoked lifecycle, resolved to the owning customer on cart/checkout/order calls.
 - **Order & Webhooks:** Canonical order snapshot lookup and durable webhook delivery for order lifecycle events (`OrderPlaced`, `OrderShipped`, etc.) with SSRF protection and exponential retry.
 - **Observability:** Micrometer metrics (`ucp_requests_total`, `ucp_requests_duration_seconds`, `ucp_webhooks_total`) exported at `/actuator/prometheus`, protected by `X-Metrics-Token` (`UCP_METRICS_TOKEN`), plus public health/readiness probes.

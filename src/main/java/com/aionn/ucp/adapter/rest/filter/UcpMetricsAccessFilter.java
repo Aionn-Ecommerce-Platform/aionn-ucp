@@ -10,6 +10,7 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.util.UrlPathHelper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -26,12 +27,15 @@ public class UcpMetricsAccessFilter extends OncePerRequestFilter {
 
     public static final String HEADER = "X-Metrics-Token";
     private static final String PROMETHEUS_PATH = "/actuator/prometheus";
+    private static final String EXAMPLE_TOKEN = "change-me";
+    private static final UrlPathHelper PATH_HELPER = UrlPathHelper.defaultInstance;
 
     private final UcpMetricsProperties properties;
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !PROMETHEUS_PATH.equals(request.getRequestURI());
+        String path = PATH_HELPER.getPathWithinApplication(request);
+        return !PROMETHEUS_PATH.equals(path);
     }
 
     @Override
@@ -39,12 +43,16 @@ public class UcpMetricsAccessFilter extends OncePerRequestFilter {
             FilterChain filterChain) throws ServletException, IOException {
         String expected = properties.scrapeToken();
         String actual = request.getHeader(HEADER);
-        if (expected == null || expected.isBlank() || actual == null
+        if (!isUsable(expected) || actual == null
                 || !MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
                         actual.getBytes(StandardCharsets.UTF_8))) {
             response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             return;
         }
         filterChain.doFilter(request, response);
+    }
+
+    private static boolean isUsable(String token) {
+        return token != null && !token.isBlank() && !EXAMPLE_TOKEN.equals(token);
     }
 }

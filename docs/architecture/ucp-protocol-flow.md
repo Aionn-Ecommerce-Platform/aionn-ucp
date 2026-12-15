@@ -54,10 +54,10 @@ sequenceDiagram
     %% 2. Search & Catalog
     Note over Agent,Target: 2. Catalog Discovery
     Agent->>UCP: POST /ucp/v1/catalog/search { query: "smartphone" }
-    UCP->>Val: Validate Request against catalog_search.json
+    UCP->>UCP: Bind request DTO + Bean Validation
     UCP->>Mod: CatalogQueryPort.searchProducts(...)
     Mod-->>UCP: Search Results
-    UCP->>Val: Validate Response
+    UCP->>Val: Validate Response payload
     UCP-->>Agent: 200 OK (Product List with Canonical Schemas)
 
     %% 3. Cart Management
@@ -69,7 +69,7 @@ sequenceDiagram
 
     %% 4. Checkout Session
     Note over Agent,Target: 4. Checkout Negotiation
-    Agent->>UCP: POST /ucp/v1/checkout-sessions (cart_id, webhook_url)
+    Agent->>UCP: POST /ucp/v1/checkout-sessions (cart_id/line_items, context.webhook_url, ...)
     UCP->>UCP: Create & Persist Protocol Session State
     UCP-->>Agent: 201 Created (Session ID, Totals, Actions)
 
@@ -101,6 +101,8 @@ sequenceDiagram
   1. Reads service endpoint, active capability flags and signing keys from `UcpProperties` / `UcpSigningPort`.
   2. Builds the root discovery response for UCP protocol `2026-08-25`.
   3. Advertises the six implemented core capabilities (`cart`, `checkout`, `catalog.lookup`, `catalog.search`, `identity_linking`, `order`) when enabled via matching `aionn.ucp.capabilities.*` flags; optional extensions are not advertised.
+  4. Requires a nonblank `UCP_REST_ENDPOINT`; if it is blank, discovery returns no services or capabilities even when the flags are enabled.
+  5. Publishes an empty `payment_handlers` map; handler configuration and opaque payment-instrument acquisition are not implemented in the current adapter.
 
 ### Flow 2: Identity Linking
 
@@ -121,7 +123,7 @@ sequenceDiagram
   - `POST /ucp/v1/catalog/product`: Detailed view of a single product.
 - **Controller**: [`UcpCatalogController`](../../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpCatalogController.java)
 - **Application Service**: [`UcpCatalogApplicationService`](../../src/main/java/com/aionn/ucp/application/catalog/UcpCatalogApplicationService.java), backed by `CatalogQueryPort` over the internal commerce API.
-- **Validation**: Strict response verification against pinned `schemas/shopping/catalog_search.json` and `catalog_lookup.json`. Prices are converted into minor units.
+- **Validation**: Incoming requests use DTO binding and Bean Validation. Outgoing responses are verified against pinned `schemas/shopping/catalog_search.json` and `catalog_lookup.json`; prices are converted into minor units.
 
 ### Flow 4: Cart Lifecycle
 
@@ -137,15 +139,16 @@ sequenceDiagram
 ### Flow 5: Checkout Negotiation & Headless Placement
 
 - **Endpoints**:
-  - `POST /ucp/v1/checkout-sessions`: Initialize checkout session from a Cart ID or explicit items.
+  - `POST /ucp/v1/checkout-sessions`: Initialize checkout from `cart_id` or explicit `line_items`; put the webhook callback in `context.webhook_url` (top-level `webhook_url` is ignored).
   - `GET /ucp/v1/checkout-sessions/{id}`: Query session state, fees, and required actions.
-  - `PUT /ucp/v1/checkout-sessions/{id}`: Update shipping address, email, or discounts.
-  - `POST /ucp/v1/checkout-sessions/{id}/complete`: Finalize checkout.
-  - `POST /ucp/v1/checkout-sessions/{id}/cancel`: Cancel session.
+  - `PUT /ucp/v1/checkout-sessions/{id}`: Update checkout fields; every update must include a nonempty `line_items` list, while `buyer`, `payment`, `fulfillment`, and `voucher_code` are optional updates.
+  - `POST /ucp/v1/checkout-sessions/{id}/complete`: Finalize checkout; optional fields in the complete body are merged before placement.
+  - `POST /ucp/v1/checkout-sessions/{id}/cancel`: Cancel an incomplete session.
 - **Controller**: [`UcpCheckoutController`](../../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpCheckoutController.java)
 - **Application Service**: [`UcpCheckoutApplicationService`](../../src/main/java/com/aionn/ucp/application/checkout/UcpCheckoutApplicationService.java)
 - **Session Store**: `UcpCheckoutSessionPort` tracks protocol lifecycle states (`incomplete`, `completing`, `completed`, `canceled`). Expired incomplete sessions are evicted; completed/canceled sessions are retained for `aionn.ucp.session-cleanup.retention-days` so order lookups, webhooks, and idempotent `complete` retries still resolve.
-- **Order Placement**: Completion resolves the selected payment handler (`handler_id`/`type`, fallback `cod`) and shipping destination, reserves `completing` via CAS, then delegates to `OrderPlacementPort.placeHeadless(...)` with the checkout ID as idempotency key. The backend creates the real order and owns pricing, stock, payment and outbox behavior; UCP stores the returned order ID and marks the session `completed`. Replaying `complete` returns the stored session.
+- **Payment fields**: Completion reads the selected entry from `payment.instruments` (prefer `selected=true`, else the first entry), then uses its `handler_id` or `type`, falling back to `cod`. Only that identifier is sent to the backend as `paymentMethodId`; a top-level `payment.handler_id` is not read. The submitted `payment` map is currently persisted as-is in the session JSONB, so raw credentials must not be submitted through this path.
+- **Order Placement**: Completion resolves the payment identifier and shipping destination, reserves `completing` via CAS, then delegates to `OrderPlacementPort.placeHeadless(...)` with the checkout ID as idempotency key. The backend creates the real order and owns pricing, stock, payment and outbox behavior; UCP stores the returned order ID and marks the session `completed`. Replaying `complete` returns the stored session.
 
 ### Flow 6: Order Snapshots & Webhook Push
 
@@ -162,12 +165,12 @@ sequenceDiagram
 
 ## 4. Cross-Cutting Technical Guarantees
 
-### Strict Schema Validation Pipeline
+### Schema Validation Pipeline
 
-All incoming payloads and outgoing responses are validated against canonical UCP schemas (`src/main/resources/ucp/2026-08-25/`):
+Outgoing catalog, cart, checkout and order responses are validated against canonical UCP schemas (`src/main/resources/ucp/2026-08-25/`), and the discovery profile is validated at startup. Incoming requests use DTO binding and Bean Validation (`@Valid`) instead of the canonical schema validator; identity-link responses from the identity service are not passed through schema validation.
 
 - **Authority Binding**: Restricts `$ref` schema references to canonical `https://ucp.dev/schemas/...`.
-- **SSRF & Offline Resolution**: Completely avoids outbound network calls during schema validation; references are resolved against locally pinned classpath assets.
+- **Offline Resolution**: Completely avoids outbound network calls during schema validation; references are resolved against locally pinned classpath assets.
 - **Path Traversal Protection**: Rejects schema paths containing `..` or external protocol references.
 
 ### Protocol Error Handling (`UcpControllerAdvice`)
@@ -177,45 +180,42 @@ Internal system exceptions are never exposed to external clients. All errors are
 ```json
 {
   "ucp": {
-    "version": "2026-08-25"
+    "version": "2026-08-25",
+    "status": "error"
   },
-  "status": "error",
   "messages": [
     {
-      "code": "ITEM_OUT_OF_STOCK",
-      "message": "Requested item quantity exceeds available stock",
-      "path": "/items/0/quantity",
-      "recoverable": true
+      "type": "error",
+      "code": "item_not_found",
+      "content": "Item not found or inactive",
+      "severity": "recoverable",
+      "path": "$.line_items[0].item.id",
+      "content_type": "plain"
     }
-  ],
-  "correlation_id": "c61b0a88-d635-47e8-b648-5c1cfdcaec57"
+  ]
 }
 ```
 
 ### Authentication, Scopes & Identity Resolution
 
-Every protected UCP request (everything except discovery and `catalog.*`) passes through
-[`UcpAgentAuthenticationFilter`](../../src/main/java/com/aionn/ucp/adapter/rest/filter/UcpAgentAuthenticationFilter.java):
+Every protected UCP request (everything except discovery and `catalog.*`) is processed by
+`UcpBuyerAuthenticationFilter` and [`UcpAgentAuthenticationFilter`](../../src/main/java/com/aionn/ucp/adapter/rest/filter/UcpAgentAuthenticationFilter.java):
 
-1. **Buyer JWT** (existing `BearerAuthenticationFilter`): the principal is the Aionn customer.
-2. **Agent API key** (`X-UCP-Api-Key`): resolved through the `AgentCredentialPort`, implemented by
-   `aionn-modulith-backend/modules/identity` against `agent_identities` (SHA-256 key hash, `ACTIVE` status, expiry). The
-   agent authenticates **as its owner**, so a cart/checkout/order always belongs to a real customer.
-3. **Provisioned platform key** (`UCP_PLATFORM_API_KEYS`): authenticates the platform itself.
-   Without `X-UCP-Subject` the request keeps the isolated `ucp:platform:<id>` guest principal;
-   with a subject the platform must own an `ACTIVE`, unexpired identity link, otherwise the request
-   fails closed with `identity_link_required` / `identity_link_inactive`.
+1. **Buyer JWT** (`Authorization: Bearer ...`): `UcpBuyerAuthenticationFilter` validates it through the backend `/internal/ucp/auth/me`; the principal is the Aionn customer. Buyer requests do not run through `UcpScopePolicy`; placing an order still checks that the buyer is not an admin/staff role.
+2. **Agent API key** (`X-UCP-Api-Key`): resolved through the `AgentCredentialPort` against `agent_identities` (SHA-256 key hash, `ACTIVE` status, expiry). The agent authenticates **as its owner** and must satisfy `UcpScopePolicy`. Placing an order is buyer-only, so admin/staff owners are rejected.
+3. **Provisioned platform key** (`UCP_PLATFORM_API_KEYS`): authenticates the platform itself and does not evaluate `UcpScopePolicy`. Without `X-UCP-Subject` the request keeps the isolated `ucp:platform:<id>` guest principal; with a subject the platform must own an `ACTIVE`, unexpired identity link, otherwise the request fails closed with `identity_link_required` / `identity_link_inactive`.
 
 The `UCP-Agent` profile header is kept for observability/correlation only. Credentials are
 provisioned by the business, so a self-asserted platform profile is never treated as identity;
 the effective platform comes from the API key, and the buyer comes from the JWT/agent owner or a
 durable identity link.
 
-Scopes are enforced per capability by [`UcpScopePolicy`](../../src/main/java/com/aionn/ucp/application/policy/UcpScopePolicy.java).
+**Agent API key scopes** are enforced per capability by [`UcpScopePolicy`](../../src/main/java/com/aionn/ucp/application/policy/UcpScopePolicy.java).
 The agent identity store is the source of truth; UCP-specific scopes are preferred, and the legacy
-permission names remain accepted for compatibility.
+permission names remain accepted for compatibility. The table below applies to agent API keys only;
+platform keys bypass it and buyer JWTs use ownership/role checks.
 
-| Operation | UCP scope | Legacy permission |
+| Operation | Agent UCP scope | Legacy permission |
 | --- | --- | --- |
 | Catalog search/lookup/product | public | — |
 | `GET /carts/**` | `ucp.cart.read` | `READ_CART` |

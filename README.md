@@ -86,8 +86,9 @@ See `.env.example`. At minimum:
 - `GET /actuator/health` and `/actuator/health/readiness` are public probes.
 - `GET /actuator/prometheus` exposes Micrometer/Prometheus metrics and requires
   the `X-Metrics-Token` header matching `UCP_METRICS_TOKEN`.
-- Exported protocol metrics include `ucp_requests_total`, `ucp_requests_duration`
-  and `ucp_webhooks_total`, alongside standard JVM/HTTP metrics.
+- Exported protocol metrics include `ucp_requests_total`,
+  `ucp_requests_duration_seconds` (exported as `_count`, `_sum` and `_max`
+  series) and `ucp_webhooks_total`, alongside standard JVM/HTTP metrics.
 
 ## Database
 
