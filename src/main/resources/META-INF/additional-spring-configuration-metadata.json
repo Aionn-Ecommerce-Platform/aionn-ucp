@@ -1,0 +1,10 @@
+{
+  "properties": [
+    {
+      "name": "security.idempotency.enabled",
+      "type": "java.lang.Boolean",
+      "description": "Enable shared idempotency handling for state-changing UCP endpoints.",
+      "defaultValue": true
+    }
+  ]
+}
