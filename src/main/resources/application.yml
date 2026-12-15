@@ -46,11 +46,15 @@ security:
   idempotency:
     enabled: ${IDEMPOTENCY_ENABLED:true}
 
+ucp:
+  metrics:
+    scrape-token: ${UCP_METRICS_TOKEN:}
+
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,info,metrics,prometheus
   endpoint:
     health:
       show-details: never
