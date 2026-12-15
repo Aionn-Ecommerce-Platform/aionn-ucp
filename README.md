@@ -26,6 +26,18 @@ Order lifecycle events are forwarded by the backend to:
 POST /internal/ucp/events
 ```
 
+## Documentation
+
+- [UCP architecture](docs/architecture/ucp-architecture.md): protocol position,
+  service layout, and deployment boundary.
+- [UCP protocol flow](docs/architecture/ucp-protocol-flow.md): discovery,
+  cart, checkout, order and webhook flows.
+- [UCP capability matrix](docs/architecture/ucp-capability-matrix.md): advertised
+  core capabilities and optional extensions.
+
+Paths under `aionn-modulith-backend/...` in these documents refer to the separate
+commerce backend repository.
+
 ## Local development
 
 The build uses a composite build when `../aionn-modulith-backend` exists, so shared
@@ -64,8 +76,19 @@ See `.env.example`. At minimum:
 - `COMMERCE_INTERNAL_TOKEN` must match the backend `INTERNAL_UCP_TOKEN`
 - `UCP_INTERNAL_TOKEN` protects the event endpoint and must also match the backend
   `INTERNAL_UCP_TOKEN`
+- `UCP_METRICS_TOKEN` protects `GET /actuator/prometheus` through the
+  `X-Metrics-Token` request header
 - `UCP_WEBHOOK_SECRET` and Ed25519 signing keys for platform consumers
 - `UCP_PLATFORM_API_KEYS` for platform/agent access
+
+## Monitoring
+
+- `GET /actuator/health` and `/actuator/health/readiness` are public probes.
+- `GET /actuator/prometheus` exposes Micrometer/Prometheus metrics and requires
+  the `X-Metrics-Token` header matching `UCP_METRICS_TOKEN`.
+- Exported protocol metrics include `ucp_requests_total`,
+  `ucp_requests_duration_seconds` (exported as `_count`, `_sum` and `_max`
+  series) and `ucp_webhooks_total`, alongside standard JVM/HTTP metrics.
 
 ## Database
 

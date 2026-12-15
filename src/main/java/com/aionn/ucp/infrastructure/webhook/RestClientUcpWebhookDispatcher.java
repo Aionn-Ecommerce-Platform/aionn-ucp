@@ -184,13 +184,24 @@ public class RestClientUcpWebhookDispatcher implements UcpWebhookDispatcherPort 
                 return false;
             }
             String host = uri.getHost();
-            if (host == null || host.isBlank() || isProhibitedHost(host.toLowerCase())) {
+            if (host == null || host.isBlank()) {
+                return false;
+            }
+            if (host.startsWith("[") && host.endsWith("]")) {
+                host = host.substring(1, host.length() - 1);
+            }
+            if (isProhibitedHost(host.toLowerCase())) {
                 return false;
             }
             return areResolvedAddressesSafe(host);
         } catch (Exception e) {
             return false;
         }
+    }
+
+    private static boolean isIpv6UniqueLocal(InetAddress address) {
+        byte[] raw = address.getAddress();
+        return raw.length == 16 && (raw[0] & 0xfe) == 0xfc;
     }
 
     private static boolean isProhibitedHost(String lowerHost) {
@@ -217,7 +228,7 @@ public class RestClientUcpWebhookDispatcher implements UcpWebhookDispatcherPort 
             for (InetAddress addr : addresses) {
                 if (addr.isLoopbackAddress() || addr.isSiteLocalAddress()
                         || addr.isLinkLocalAddress() || addr.isMulticastAddress()
-                        || addr.isAnyLocalAddress()) {
+                        || addr.isAnyLocalAddress() || isIpv6UniqueLocal(addr)) {
                     return false;
                 }
             }

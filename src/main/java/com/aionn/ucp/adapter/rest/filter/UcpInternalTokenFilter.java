@@ -4,7 +4,8 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.beans.factory.annotation.Value;
+import com.aionn.ucp.infrastructure.config.InternalUcpProperties;
+import lombok.RequiredArgsConstructor;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -16,12 +17,12 @@ import java.security.MessageDigest;
 
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 10)
+@RequiredArgsConstructor
 public class UcpInternalTokenFilter extends OncePerRequestFilter {
 
     private static final String HEADER = "X-Internal-Token";
 
-    @Value("${internal.ucp.token:}")
-    private String expectedToken;
+    private final InternalUcpProperties internalUcpProperties;
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
@@ -31,6 +32,7 @@ public class UcpInternalTokenFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
             FilterChain filterChain) throws ServletException, IOException {
+        String expectedToken = internalUcpProperties.token();
         String actual = request.getHeader(HEADER);
         if (expectedToken == null || expectedToken.isBlank() || actual == null
                 || !MessageDigest.isEqual(expectedToken.getBytes(StandardCharsets.UTF_8),

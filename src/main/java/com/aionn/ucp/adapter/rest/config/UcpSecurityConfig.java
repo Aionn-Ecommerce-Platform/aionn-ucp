@@ -37,6 +37,7 @@ public class UcpSecurityConfig {
                                 "/actuator/health",
                                 "/actuator/health/**",
                                 "/actuator/info",
+                                "/actuator/prometheus",
                                 "/internal/**")
                         .permitAll()
                         .anyRequest().authenticated())
