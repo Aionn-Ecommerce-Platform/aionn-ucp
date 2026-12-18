@@ -215,6 +215,18 @@ public class UcpCatalogApplicationService {
         return response;
     }
 
+    private static Map<String, Object> ratingMap(CatalogQueryPort.RatingView rating) {
+        if (rating == null || rating.count() <= 0 || rating.average() <= 0) {
+            return null;
+        }
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("value", Math.round(rating.average() * 100.0) / 100.0);
+        map.put("scale_min", 1);
+        map.put("scale_max", 5);
+        map.put("count", rating.count());
+        return map;
+    }
+
     private Optional<UcpProductDto> toProductDto(CatalogQueryPort.ProductView view, List<String> requestedIds,
             boolean isLookup) {
         if (view == null || view.variants() == null || view.variants().isEmpty()) {
@@ -246,7 +258,7 @@ public class UcpCatalogApplicationService {
                 media,
                 options,
                 null,
-                null,
+                ratingMap(view.rating()),
                 null,
                 null,
                 null,

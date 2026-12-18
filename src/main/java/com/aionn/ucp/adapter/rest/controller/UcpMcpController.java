@@ -60,9 +60,10 @@ public class UcpMcpController {
             "list_price_range), show it as the original price before discount and present price as the sale price.",
             "Never print internal identifiers in user-facing replies: product id, variant id, SKU, payment id,",
             "or raw enum codes such as in_stock; say 'Còn hàng'/'Hết hàng' instead. Use ids only as tool arguments",
-            "such as item.id for create_cart, unless the user explicitly asks for an id. Ratings, reviews, comments",
-            "and sold counts are not provided by UCP tools: do not show or invent them. Use get_product when the",
-            "user asks for product details/description.",
+            "such as item.id for create_cart, unless the user explicitly asks for an id. If product.rating is",
+            "present, show the aggregate rating (e.g. 4.5/5, 12 đánh giá); UCP returns only aggregate rating, not",
+            "review/comment text or sold counts, so never invent those. Use get_product when the user asks for",
+            "product details/description.",
             "Payment handlers: vnpay (handler_id 'vnpay', type 'bank', no credential) -> complete_checkout",
             "returns status 'complete_in_progress' with continue_url; show continue_url to the user to pay in",
             "a browser, wait for confirmation, then poll get_checkout until 'completed' or 'canceled'.",
@@ -505,8 +506,9 @@ public class UcpMcpController {
                         + " optional list_price/list_price_range (original price before discount) and availability."
                         + " Present to the user: product title, variant options, sale price and original price if"
                         + " discounted, availability in natural language ('Còn hàng'/'Hết hàng'). Never show product"
-                        + " ids, variant ids, SKU ids, in_stock codes, ratings or reviews to the user; use ids only as"
-                        + " item.id when buying. Use get_product for full product details or lookup_catalog for ids.",
+                        + " ids, variant ids, SKU ids or raw in_stock codes to the user; show aggregate rating when"
+                        + " present but never invent review/comment text. Use ids only as item.id when buying."
+                        + " Use get_product for full product details or lookup_catalog for ids.",
                 schema(Map.of(
                         "query", stringProp("Search keywords, e.g. 'Son đỏ Pure Edition'. Empty returns featured products."),
                         "filters", prop("object", "Optional filters: categories (string[]), price {min, max} in VND"),
@@ -517,9 +519,10 @@ public class UcpMcpController {
                 schema(Map.of("ids", arrayProp("string", "Product or variant SKU ids")), List.of("ids"))));
         tools.add(tool("get_product",
                 "Get full detail for one product by product id or variant SKU id: description, options, variants with"
-                        + " current price and list_price (original price if discounted), media and availability."
-                        + " Present details without printing product id, variant id, SKU id, raw in_stock codes or"
-                        + " ratings/reviews (UCP tools do not return ratings or comments).",
+                        + " current price and list_price (original price if discounted), media, availability and"
+                        + " optional rating aggregate (value, scale_max, count). Present details without printing"
+                        + " product id, variant id, SKU id or raw in_stock codes; show rating when present but never"
+                        + " invent review/comment text or sold counts.",
                 schema(Map.of(
                         "id", stringProp("Product id"),
                         "selected", arrayProp("object", "Selected options [{name, label}]"),

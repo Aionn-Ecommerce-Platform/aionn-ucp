@@ -145,6 +145,24 @@ class UcpCatalogApplicationServiceTest {
         }
 
         @Test
+        void searchCatalogMapsProductRatingAggregate() {
+                CatalogQueryPort.VariantView variant = new CatalogQueryPort.VariantView(
+                                "sku-rated", "Perfume Rated", new BigDecimal("100"), "VND", true, Map.of("size", "50ml"));
+                CatalogQueryPort.ProductView product = new CatalogQueryPort.ProductView(
+                                "prod-rated", "Perfume Rated", "Description", List.of(), List.of(variant),
+                                new CatalogQueryPort.RatingView(4.56, 12L));
+                when(catalogQueryPort.search(any())).thenReturn(List.of(product));
+
+                UcpCatalogSearchResponse response = service.searchCatalog(
+                                new UcpCatalogSearchRequest("perfume", null, null, null, null, null));
+
+                UcpProductDto dto = response.products().get(0);
+                assertThat(dto.rating()).isNotNull();
+                assertThat(dto.rating()).containsEntry("value", 4.56).containsEntry("scale_max", 5)
+                                .containsEntry("count", 12L);
+        }
+
+        @Test
         void searchCatalogWithEmptyResultsConformsToSchema() {
                 when(catalogQueryPort.search(any())).thenReturn(List.of());
 
