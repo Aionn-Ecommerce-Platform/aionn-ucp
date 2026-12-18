@@ -7,6 +7,8 @@ import com.aionn.ucp.adapter.rest.dto.catalog.request.UcpProductDetailRequest;
 import com.aionn.ucp.adapter.rest.dto.checkout.request.UcpCheckoutRequest;
 import com.aionn.ucp.adapter.rest.filter.UcpAgentAuthenticationFilter;
 import com.aionn.ucp.adapter.rest.support.UcpCallerResolver;
+import com.aionn.ucp.application.UcpProtocolConstants;
+import com.aionn.ucp.application.account.UcpAccountApplicationService;
 import com.aionn.ucp.application.cart.UcpCartApplicationService;
 import com.aionn.ucp.application.catalog.UcpCatalogApplicationService;
 import com.aionn.ucp.application.checkout.UcpCheckoutApplicationService;
@@ -61,17 +63,23 @@ public class UcpMcpController {
             "(format VND like 1.982.000đ) and availability; when a variant has list_price (or the product has",
             "list_price_range), show it as the original price before discount and present price as the sale price.",
             "Never print internal identifiers in user-facing replies: product id, variant id, SKU, payment id,",
-            "or raw enum codes such as in_stock; say 'Còn hàng'/'Hết hàng' instead. Use ids only as tool arguments",
-            "such as item.id for create_cart, unless the user explicitly asks for an id. If product.rating is",
-            "present, show the aggregate rating (e.g. 4.5/5, 12 đánh giá); UCP returns only aggregate rating, not",
-            "review/comment text or sold counts, so never invent those. Use get_product when the user asks for",
-            "product details/description.",
+            "saved payment method id, or raw enum codes such as in_stock; say 'Còn hàng'/'Hết hàng' instead.",
+            "Use ids only as tool arguments such as item.id for create_cart or credential.id for complete_checkout",
+            "unless the user explicitly asks for an id. If product.rating is present, show the aggregate rating",
+            "(e.g. 4.5/5, 12 đánh giá); UCP returns only aggregate rating, not review/comment text or sold counts,",
+            "so never invent those. Use get_product when the user asks for product details/description.",
+            "Before creating or updating a cart or checkout, call list_my_vouchers to show the buyer's saved",
+            "vouchers (code, discount, scope, minimum order, expiry, usable state); ask which usable code to apply",
+            "and pass selected codes in discounts.codes (up to 3: platform, shop, shipping). Never invent voucher codes.",
+            "For card payments use only cards saved on the buyer's Aionn account: call list_payment_methods, show",
+            "brand and last 4 digits (e.g. 'VISA •••• 4242') and ask which card to use when several are saved;",
+            "never show the method id. Pass the chosen id in complete_checkout credential",
+            "{type:'saved_payment_method', id:'<id>'}. Never ask for raw card numbers or Stripe pm_ tokens.",
             "Payment handlers: vnpay (handler_id 'vnpay', type 'bank', no credential) -> complete_checkout",
             "returns status 'complete_in_progress' with continue_url; show continue_url to the user to pay in",
             "a browser, wait for confirmation, then poll get_checkout until 'completed' or 'canceled'.",
-            "stripe_tokenizer (handler_id 'stripe_tokenizer', type 'card', credential",
-            "{type:'stripe_payment_method', token:'pm_card_visa'} succeeds immediately in test mode;",
-            "'pm_card_authenticationRequired' returns a 3DS continue_url; 'pm_card_chargeDeclined' fails with 402).",
+            "stripe_tokenizer pays with a saved card credential {type:'saved_payment_method', id:'<id>'}: cards",
+            "without 3DS complete immediately; 3DS returns status 'complete_in_progress' with a continue_url.",
             "cod (handler_id 'cod', type 'cash', no credential) completes immediately.",
             "Prices are in VND. Report checkout id, order id, status, total and",
             "https://tuantranpro.id.vn/orders/<orderId> when finished.");
@@ -80,6 +88,7 @@ public class UcpMcpController {
     private final UcpCartApplicationService cartService;
     private final UcpCheckoutApplicationService checkoutService;
     private final UcpOrderApplicationService orderService;
+    private final UcpAccountApplicationService accountService;
     private final UcpCallerResolver callerResolver;
     private final UserRoleQueryPort userRoleQueryPort;
     private final ObjectMapper objectMapper;
@@ -226,6 +235,12 @@ public class UcpMcpController {
                 && (userId == null || !userRoleQueryPort.hasRole(userId, "BUYER"))) {
             throw new McpToolException("buyer_role_required", "Checkout completion requires a buyer account");
         }
+        if (("list_payment_methods".equals(toolName) || "list_my_vouchers".equals(toolName))
+                && (userId == null || userId.isBlank()
+                        || userId.startsWith(UcpProtocolConstants.PLATFORM_PRINCIPAL_PREFIX))) {
+            throw new McpToolException("authentication_required",
+                    "This tool requires an authenticated buyer account");
+        }
         Object permissionsAttr = request.getAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS);
         if (permissionsAttr instanceof Set<?> rawPermissions) {
             Set<String> granted = new HashSet<>();
@@ -269,6 +284,11 @@ public class UcpMcpController {
             case "cancel_checkout" -> checkoutService.cancelCheckout(
                     requiredText(arguments, "checkout_id"), userId);
             case "get_order" -> orderService.getOrder(requiredText(arguments, "order_id"), userId);
+            case "list_payment_methods" -> accountService.listPaymentMethods(userId);
+            case "list_my_vouchers" -> accountService.listVouchers(userId,
+                    optionalText(arguments, "status"),
+                    optionalInt(arguments, "page", 0),
+                    optionalInt(arguments, "limit", 20));
             default -> throw new McpToolException("unknown_tool", "Unknown tool: " + toolName);
         };
     }
@@ -340,6 +360,22 @@ public class UcpMcpController {
         return text;
     }
 
+    private static String optionalText(Map<String, Object> arguments, String key) {
+        Object value = arguments.get(key);
+        return value instanceof String text ? text : null;
+    }
+
+    private static int optionalInt(Map<String, Object> arguments, String key, int defaultValue) {
+        Object value = arguments.get(key);
+        if (value == null) {
+            return defaultValue;
+        }
+        if (value instanceof Number number) {
+            return number.intValue();
+        }
+        throw new McpToolException("invalid_request", "Argument must be an integer: " + key);
+    }
+
     private ResponseEntity<Object> jsonResponse(Object body) {
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(body);
     }
@@ -377,7 +413,7 @@ public class UcpMcpController {
             "search_catalog", "lookup_catalog", "get_product",
             "create_cart", "get_cart", "update_cart", "cancel_cart",
             "create_checkout", "get_checkout", "update_checkout", "complete_checkout", "cancel_checkout",
-            "get_order");
+            "get_order", "list_payment_methods", "list_my_vouchers");
 
     private static final class JsonRpcException extends RuntimeException {
         private final int code;
@@ -476,7 +512,7 @@ public class UcpMcpController {
                 "type", stringProp("Instrument type: bank (vnpay) | card (stripe_tokenizer) | cash (cod)"),
                 "selected", Map.of("type", "boolean", "description", "Select this instrument"),
                 "credential", Map.of("type", "object",
-                        "description", "Stripe only: {type:'stripe_payment_method', token:'pm_...'}. Omit for vnpay/cod.")));
+                        "description", "Saved card only: {type:'saved_payment_method', id:'<method id from list_payment_methods>'}. Omit for vnpay/cod.")));
         instrument.put("required", List.of("id", "handler_id", "type"));
         Map<String, Object> payment = new LinkedHashMap<>();
         payment.put("type", "object");
@@ -582,8 +618,10 @@ public class UcpMcpController {
                 "Place the order and pay with the selected instrument. Payment handlers:"
                         + " vnpay {handler_id:'vnpay', type:'bank'} returns status complete_in_progress with"
                         + " continue_url (print it for the user to pay in a browser, then poll get_checkout);"
-                        + " stripe_tokenizer {handler_id:'stripe_tokenizer', type:'card', credential:"
-                        + "{type:'stripe_payment_method', token:'pm_card_visa'}} pays immediately in test mode;"
+                        + " stripe_tokenizer pays with a saved card: first call list_payment_methods and choose a card,"
+                        + " then pass {handler_id:'stripe_tokenizer', type:'card', credential:"
+                        + "{type:'saved_payment_method', id:'<saved method id>'}}; cards without 3DS complete"
+                        + " immediately, 3DS returns complete_in_progress with continue_url;"
                         + " cod {handler_id:'cod', type:'cash'} completes immediately."
                         + " Returns HTTP-like protocol error code payment_failed when payment is declined/fails.",
                 schema(Map.of(
@@ -596,6 +634,24 @@ public class UcpMcpController {
         tools.add(tool("get_order",
                 "Get an order snapshot by order id (includes permalink_url https://tuantranpro.id.vn/orders/<id>).",
                 schema(Map.of("order_id", stringProp("Order id")), List.of("order_id"))));
+        tools.add(tool("list_payment_methods",
+                "List saved cards on the authenticated buyer's Aionn account. Returns"
+                        + " {payment_methods:[{id, brand, last4, status, verified_at}]}. Use a returned id only as"
+                        + " credential.id in complete_checkout; when presenting cards to the user show brand and"
+                        + " last 4 digits (e.g. 'VISA •••• 4242') and never print the method id or any token.",
+                schema(Map.of(), List.of())));
+        tools.add(tool("list_my_vouchers",
+                "List voucher codes saved in the authenticated buyer's Aionn wallet, with discount, scope, type,"
+                        + " minimum order value, expiry and usability. Before creating or updating a cart/checkout,"
+                        + " show usable vouchers to the user, ask which to apply, then pass selected codes in"
+                        + " discounts.codes (up to 3: platform, shop, shipping). Present code, discount and minimum"
+                        + " order in VND; never invent codes. Returns {vouchers:[...], total, page, limit}.",
+                schema(Map.of(
+                        "status", stringProp("Optional wallet status filter: CLAIMED | RESERVED | APPLIED"
+                                + " | RELEASED | EXPIRED"),
+                        "page", prop("integer", "Page index starting at 0 (default 0)"),
+                        "limit", prop("integer", "Page size 1-50 (default 20)")),
+                        List.of())));
         return tools;
     }
 }

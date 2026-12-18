@@ -1,10 +1,16 @@
 package com.aionn.ucp.adapter.rest.controller;
 
+import com.aionn.ucp.adapter.rest.dto.account.UcpAccountModels.MoneyView;
+import com.aionn.ucp.adapter.rest.dto.account.UcpAccountModels.SavedPaymentMethodItem;
+import com.aionn.ucp.adapter.rest.dto.account.UcpAccountModels.SavedPaymentMethodsResponse;
+import com.aionn.ucp.adapter.rest.dto.account.UcpAccountModels.VoucherItem;
+import com.aionn.ucp.adapter.rest.dto.account.UcpAccountModels.VoucherWalletResponse;
 import com.aionn.ucp.adapter.rest.dto.cart.UcpResponseMetadata;
 import com.aionn.ucp.adapter.rest.dto.cart.response.UcpCartResponse;
 import com.aionn.ucp.adapter.rest.dto.catalog.response.UcpCatalogSearchResponse;
 import com.aionn.ucp.adapter.rest.filter.UcpAgentAuthenticationFilter;
 import com.aionn.ucp.adapter.rest.support.UcpCallerResolver;
+import com.aionn.ucp.application.account.UcpAccountApplicationService;
 import com.aionn.ucp.application.cart.UcpCartApplicationService;
 import com.aionn.ucp.application.catalog.UcpCatalogApplicationService;
 import com.aionn.ucp.application.checkout.UcpCheckoutApplicationService;
@@ -25,6 +31,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Set;
 
@@ -48,6 +55,8 @@ class UcpMcpControllerTest {
     @Mock
     private UcpOrderApplicationService orderService;
     @Mock
+    private UcpAccountApplicationService accountService;
+    @Mock
     private UcpCallerResolver callerResolver;
     @Mock
     private UserRoleQueryPort userRoleQueryPort;
@@ -60,7 +69,7 @@ class UcpMcpControllerTest {
     @BeforeEach
     void setUp() {
         controller = new UcpMcpController(catalogService, cartService, checkoutService, orderService,
-                callerResolver, userRoleQueryPort, mapper);
+                accountService, callerResolver, userRoleQueryPort, mapper);
         authentication = new UsernamePasswordAuthenticationToken("user-1", null, List.of());
         request = new MockHttpServletRequest();
         org.mockito.Mockito.lenient().when(callerResolver.resolveUserId(any(), any(HttpServletRequest.class)))
@@ -94,7 +103,11 @@ class UcpMcpControllerTest {
         assertThat(response.at("/result/protocolVersion").asText()).isEqualTo("2025-03-26");
         assertThat(response.at("/result/capabilities/tools/listChanged").asBoolean()).isFalse();
         assertThat(response.at("/result/serverInfo/name").asText()).isEqualTo("aionn-ucp");
-        assertThat(response.at("/result/instructions").asText()).contains("vnpay").contains("stripe_tokenizer")
+        assertThat(response.at("/result/instructions").asText())
+                .contains("vnpay").contains("stripe_tokenizer")
+                .contains("saved_payment_method").contains("list_payment_methods")
+                .contains("list_my_vouchers")
+                .doesNotContain("pm_card_visa")
                 .doesNotContain("trananhtuan2005dh@gmail.com").doesNotContain("0968068337");
     }
 
@@ -113,12 +126,12 @@ class UcpMcpControllerTest {
         JsonNode tools = response.at("/result/tools");
 
         assertThat(tools.isArray()).isTrue();
-        assertThat(tools).hasSize(13);
+        assertThat(tools).hasSize(15);
         assertThat(tools.findValuesAsText("name")).contains(
                 "search_catalog", "lookup_catalog", "get_product",
                 "create_cart", "get_cart", "update_cart", "cancel_cart",
                 "create_checkout", "get_checkout", "update_checkout", "complete_checkout", "cancel_checkout",
-                "get_order");
+                "get_order", "list_payment_methods", "list_my_vouchers");
         for (JsonNode tool : tools) {
             assertThat(tool.at("/inputSchema/type").asText()).isEqualTo("object");
             assertThat(tool.path("description").asText()).isNotBlank();
@@ -186,6 +199,59 @@ class UcpMcpControllerTest {
         JsonNode executed = callTool("complete_checkout", args);
         assertThat(executed.path("isError").asBoolean()).isFalse();
         verify(checkoutService).completeCheckout(eq("chk_1"), any(), eq("user-1"));
+    }
+
+    @Test
+    void listPaymentMethodsToolDelegatesAndRequiresOrderReadScope() throws Exception {
+        SavedPaymentMethodItem card = new SavedPaymentMethodItem(
+                "method-1", "VISA", "4242", "VERIFIED", "2026-10-01T00:00:00Z");
+        when(accountService.listPaymentMethods("user-1"))
+                .thenReturn(new SavedPaymentMethodsResponse(List.of(card)));
+
+        request.setAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS, Set.of("READ_CART"));
+        JsonNode denied = callTool("list_payment_methods", "{}");
+        assertThat(denied.path("isError").asBoolean()).isTrue();
+        assertThat(denied.at("/content/0/text").asText()).contains("insufficient_scope");
+        verify(accountService, never()).listPaymentMethods("user-1");
+
+        request.setAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS, Set.of("READ_ORDERS"));
+        JsonNode allowed = callTool("list_payment_methods", "{}");
+        assertThat(allowed.path("isError").asBoolean()).isFalse();
+        assertThat(allowed.at("/structuredContent/payment_methods/0/id").asText()).isEqualTo("method-1");
+        assertThat(allowed.at("/structuredContent/payment_methods/0/brand").asText()).isEqualTo("VISA");
+        assertThat(allowed.at("/structuredContent/payment_methods/0/last4").asText()).isEqualTo("4242");
+        verify(accountService).listPaymentMethods("user-1");
+    }
+
+    @Test
+    void listMyVouchersToolDelegatesWithOptionalArguments() throws Exception {
+        VoucherItem voucher = new VoucherItem(
+                "SAVE10", "CLAIMED", "PLATFORM", "ORDER_DISCOUNT",
+                new MoneyView(new BigDecimal("10000"), "VND"),
+                new MoneyView(new BigDecimal("50000"), "VND"),
+                "2026-12-31T00:00:00Z", true, null);
+        when(accountService.listVouchers("user-1", "CLAIMED", 1, 10))
+                .thenReturn(new VoucherWalletResponse(List.of(voucher), 1L, 1, 10));
+
+        JsonNode result = callTool("list_my_vouchers",
+                "{\"status\":\"CLAIMED\",\"page\":1,\"limit\":10}");
+
+        assertThat(result.path("isError").asBoolean()).isFalse();
+        assertThat(result.at("/structuredContent/vouchers/0/code").asText()).isEqualTo("SAVE10");
+        assertThat(result.at("/structuredContent/vouchers/0/discount_amount/amount").asInt()).isEqualTo(10000);
+        assertThat(result.at("/structuredContent/vouchers/0/usable").asBoolean()).isTrue();
+        assertThat(result.at("/structuredContent/total").asLong()).isEqualTo(1L);
+        verify(accountService).listVouchers("user-1", "CLAIMED", 1, 10);
+    }
+
+    @Test
+    void listMyVouchersRejectsNonIntegerLimit() throws Exception {
+        JsonNode result = callTool("list_my_vouchers", "{\"limit\":\"ten\"}");
+
+        assertThat(result.path("isError").asBoolean()).isTrue();
+        assertThat(result.at("/content/0/text").asText()).contains("integer");
+        verify(accountService, never()).listVouchers(anyString(), any(), org.mockito.ArgumentMatchers.anyInt(),
+                org.mockito.ArgumentMatchers.anyInt());
     }
 
     @Test

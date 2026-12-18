@@ -2,7 +2,7 @@ package com.aionn.ucp.application.port.out.commerce;
 
 public interface PaymentInitiationPort {
 
-    Result initiateStripePayment(String orderId, String userId, String paymentToken, String returnUrl,
+    Result initiateSavedCardPayment(String orderId, String userId, String paymentMethodId, String returnUrl,
             String idempotencyKey);
 
     // Starts a VNPay hosted-page payment; the result carries the signed payment URL in redirectUrl.

@@ -45,7 +45,8 @@ public final class UcpScopePolicy {
                 Set.of(CHECKOUT_WRITE, "WRITE_CART");
             case "get_checkout" -> Set.of(CHECKOUT_READ, "READ_CART");
             case "complete_checkout" -> Set.of(CHECKOUT_COMPLETE, "PLACE_ORDERS");
-            case "get_order" -> Set.of(ORDER_READ, "READ_ORDERS");
+            case "get_order", "list_payment_methods", "list_my_vouchers" ->
+                Set.of(ORDER_READ, "READ_ORDERS");
             default -> UNKNOWN_PROTECTED_SCOPES;
         };
     }

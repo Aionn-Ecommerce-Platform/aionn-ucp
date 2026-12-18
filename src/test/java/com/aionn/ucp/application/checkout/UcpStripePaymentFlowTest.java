@@ -11,6 +11,7 @@ import com.aionn.ucp.application.port.out.commerce.CheckoutQuotePort;
 import com.aionn.ucp.application.port.out.commerce.OrderPlacementPort;
 import com.aionn.ucp.application.port.out.commerce.PaymentInitiationPort;
 import com.aionn.ucp.application.port.out.commerce.PricingQueryPort;
+import com.aionn.ucp.application.port.out.commerce.SavedPaymentMethodQueryPort;
 import com.aionn.ucp.infrastructure.persistence.InMemoryUcpCheckoutSessionAdapter;
 import com.aionn.ucp.infrastructure.schema.PinnedUcpSchemaValidator;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -35,11 +36,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class UcpStripePaymentFlowTest {
+
+    private static final String SAVED_METHOD_ID = "method-1";
 
     @Mock
     private PricingQueryPort pricingPort;
@@ -55,6 +59,9 @@ class UcpStripePaymentFlowTest {
 
     @Mock
     private CheckoutQuotePort checkoutQuotePort;
+
+    @Mock
+    private SavedPaymentMethodQueryPort savedPaymentMethodQueryPort;
 
     private UcpCheckoutSessionPort sessionPort;
     private UcpCheckoutApplicationService service;
@@ -76,27 +83,31 @@ class UcpStripePaymentFlowTest {
                 clock,
                 null,
                 checkoutQuotePort,
-                paymentInitiationPort);
+                paymentInitiationPort,
+                savedPaymentMethodQueryPort);
         PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
                 "sku-1", "m-1", BigDecimal.valueOf(100), "VND", true);
         org.mockito.Mockito.lenient().when(pricingPort.resolvePricing(List.of("sku-1")))
                 .thenReturn(Map.of("sku-1", pricing));
         org.mockito.Mockito.lenient().when(catalogQueryPort.findByProductOrSkuId("sku-1"))
                 .thenReturn(Optional.empty());
+        org.mockito.Mockito.lenient().when(savedPaymentMethodQueryPort.listVerifiedForUser("user-1"))
+                .thenReturn(List.of(new SavedPaymentMethodQueryPort.SavedPaymentMethod(
+                        SAVED_METHOD_ID, "VISA", "4242", "VERIFIED", now)));
     }
 
-    @Test
-    void completeWithStripeTokenPaysAndDoesNotPersistCredential() {
-        Map<String, Object> credential = Map.of("type", "stripe_payment_method", "token", "pm_card_visa");
+    private static Map<String, Object> savedCardPayment(String methodId) {
         Map<String, Object> instrument = Map.of(
                 "id", "instr_1",
                 "handler_id", UcpPaymentHandlers.STRIPE_HANDLER_ID,
                 "type", "card",
                 "selected", true,
-                "credential", credential);
-        Map<String, Object> payment = Map.of("instruments", List.of(instrument));
+                "credential", Map.of("type", "saved_payment_method", "id", methodId));
+        return Map.of("instruments", List.of(instrument));
+    }
 
-        UcpCheckoutRequest createRequest = new UcpCheckoutRequest(
+    private static UcpCheckoutRequest requestWithPayment(Map<String, Object> payment) {
+        return new UcpCheckoutRequest(
                 null,
                 List.of(new com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest(
                         "li_1",
@@ -107,15 +118,21 @@ class UcpStripePaymentFlowTest {
                 payment,
                 null,
                 null);
+    }
+
+    @Test
+    void completeWithSavedCardPaysAndDoesNotPersistCredential() {
+        Map<String, Object> payment = savedCardPayment(SAVED_METHOD_ID);
+        UcpCheckoutRequest createRequest = requestWithPayment(payment);
         UcpCheckoutResponse created = service.createCheckout(createRequest, "user-1");
         var stored = sessionPort.findById(created.id()).orElseThrow();
-        assertThat(mapper.valueToTree(stored.payment()).toString()).doesNotContain("pm_card_visa");
+        assertThat(mapper.valueToTree(stored.payment()).toString()).doesNotContain(SAVED_METHOD_ID);
         assertThat(mapper.valueToTree(stored.payment()).toString()).doesNotContain("credential");
 
         OrderPlacementPort.PlacedOrder placed = new OrderPlacementPort.PlacedOrder(
                 "ord-1", 100L, "VND", "PENDING", Map.of());
         when(orderPlacementPort.placeHeadless(any())).thenReturn(placed);
-        when(paymentInitiationPort.initiateStripePayment(eq("ord-1"), eq("user-1"), eq("pm_card_visa"),
+        when(paymentInitiationPort.initiateSavedCardPayment(eq("ord-1"), eq("user-1"), eq(SAVED_METHOD_ID),
                 any(String.class), eq(created.id())))
                 .thenReturn(new PaymentInitiationPort.Result(
                         "pay-1", "PAID", true, null, null, null, null));
@@ -124,40 +141,59 @@ class UcpStripePaymentFlowTest {
 
         assertThat(completed.status()).isEqualTo("completed");
         assertThat(completed.order().id()).isEqualTo("ord-1");
-        assertThat(mapper.valueToTree(completed).toString()).doesNotContain("pm_card_visa");
+        assertThat(mapper.valueToTree(completed).toString()).doesNotContain(SAVED_METHOD_ID);
         assertThat(completed.payment().toString()).doesNotContain("credential");
         verify(orderPlacementPort).placeHeadless(argThat(cmd -> cmd instanceof OrderPlacementPort.PlaceCommand c
                 && UcpPaymentHandlers.STRIPE_HANDLER_ID.equals(c.paymentMethodId())
                 && created.id().equals(c.idempotencyKey())));
-        verify(paymentInitiationPort).initiateStripePayment(eq("ord-1"), eq("user-1"), eq("pm_card_visa"),
+        verify(paymentInitiationPort).initiateSavedCardPayment(eq("ord-1"), eq("user-1"), eq(SAVED_METHOD_ID),
                 any(String.class), eq(created.id()));
     }
 
     @Test
-    void failedStripePaymentIsReportedAndSessionStaysSanitized() {
+    void rejectsRawStripeTokenCredentialWithoutPlacingOrder() {
         Map<String, Object> instrument = Map.of(
                 "id", "instr_1",
                 "handler_id", UcpPaymentHandlers.STRIPE_HANDLER_ID,
                 "type", "card",
                 "selected", true,
-                "credential", Map.of("type", "stripe_payment_method", "token", "pm_card_declined"));
-        Map<String, Object> payment = Map.of("instruments", List.of(instrument));
-        UcpCheckoutRequest request = new UcpCheckoutRequest(
-                null,
-                List.of(new com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest(
-                        "li_1",
-                        new com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest("sku-1"),
-                        1)),
-                null,
-                null,
-                payment,
-                null,
-                null);
+                "credential", Map.of("type", "stripe_payment_method", "token", "pm_card_visa"));
+        UcpCheckoutRequest request = requestWithPayment(Map.of("instruments", List.of(instrument)));
+        UcpCheckoutResponse created = service.createCheckout(request, "user-1");
 
+        assertThatThrownBy(() -> service.completeCheckout(created.id(), request, "user-1"))
+                .isInstanceOf(com.aionn.ucp.domain.exception.UcpProtocolException.class)
+                .satisfies(ex -> {
+                    var protocolEx = (com.aionn.ucp.domain.exception.UcpProtocolException) ex;
+                    assertThat(protocolEx.getStatusCode()).isEqualTo(400);
+                    assertThat(protocolEx.getErrorCode()).isEqualTo("invalid_request");
+                });
+        org.mockito.Mockito.verify(orderPlacementPort, never()).placeHeadless(any());
+        verify(paymentInitiationPort, never()).initiateSavedCardPayment(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void rejectsSavedCardNotOwnedByBuyerWithoutPlacingOrder() {
+        UcpCheckoutRequest request = requestWithPayment(savedCardPayment("someone-elses-card"));
+        UcpCheckoutResponse created = service.createCheckout(request, "user-1");
+
+        assertThatThrownBy(() -> service.completeCheckout(created.id(), request, "user-1"))
+                .isInstanceOf(com.aionn.ucp.domain.exception.UcpProtocolException.class)
+                .satisfies(ex -> {
+                    var protocolEx = (com.aionn.ucp.domain.exception.UcpProtocolException) ex;
+                    assertThat(protocolEx.getStatusCode()).isEqualTo(400);
+                    assertThat(protocolEx.getErrorCode()).isEqualTo("invalid_request");
+                });
+        org.mockito.Mockito.verify(orderPlacementPort, never()).placeHeadless(any());
+    }
+
+    @Test
+    void failedSavedCardPaymentIsReportedAndSessionStaysSanitized() {
+        UcpCheckoutRequest request = requestWithPayment(savedCardPayment(SAVED_METHOD_ID));
         UcpCheckoutResponse created = service.createCheckout(request, "user-1");
         when(orderPlacementPort.placeHeadless(any())).thenReturn(
                 new OrderPlacementPort.PlacedOrder("ord-2", 100L, "VND", "PENDING", Map.of()));
-        when(paymentInitiationPort.initiateStripePayment(eq("ord-2"), eq("user-1"), eq("pm_card_declined"),
+        when(paymentInitiationPort.initiateSavedCardPayment(eq("ord-2"), eq("user-1"), eq(SAVED_METHOD_ID),
                 any(String.class), eq(created.id())))
                 .thenReturn(new PaymentInitiationPort.Result(
                         "pay-2", "FAILED", false, null, null, "STRIPE_CARD_DECLINED", "Card declined"));
@@ -167,34 +203,17 @@ class UcpStripePaymentFlowTest {
         var stored = sessionPort.findById(created.id()).orElseThrow();
         assertThat(stored.status()).isEqualTo("canceled");
         assertThat(stored.orderId()).isEqualTo("ord-2");
-        assertThat(stored.payment().toString())
-                .doesNotContain("pm_card_declined");
+        assertThat(stored.payment().toString()).doesNotContain(SAVED_METHOD_ID);
     }
 
     @Test
     void paymentInitiationFailureRevertsCheckoutToIncompleteAndAllowsRetry() {
-        Map<String, Object> instrument = Map.of(
-                "id", "instr_1",
-                "handler_id", UcpPaymentHandlers.STRIPE_HANDLER_ID,
-                "type", "card",
-                "selected", true,
-                "credential", Map.of("type", "stripe_payment_method", "token", "pm_card_visa"));
-        UcpCheckoutRequest request = new UcpCheckoutRequest(
-                null,
-                List.of(new com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest(
-                        "li_1",
-                        new com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest("sku-1"),
-                        1)),
-                null,
-                null,
-                Map.of("instruments", List.of(instrument)),
-                null,
-                null);
+        UcpCheckoutRequest request = requestWithPayment(savedCardPayment(SAVED_METHOD_ID));
         UcpCheckoutResponse created = service.createCheckout(request, "user-1");
         when(orderPlacementPort.placeHeadless(any())).thenReturn(
                 new OrderPlacementPort.PlacedOrder("ord-payretry", 100L, "VND", "PENDING", Map.of()));
-        when(paymentInitiationPort.initiateStripePayment(eq("ord-payretry"), eq("user-1"), eq("pm_card_visa"),
-                any(String.class), eq(created.id())))
+        when(paymentInitiationPort.initiateSavedCardPayment(eq("ord-payretry"), eq("user-1"),
+                eq(SAVED_METHOD_ID), any(String.class), eq(created.id())))
                 .thenThrow(new IllegalStateException("payment gateway temporarily unavailable"))
                 .thenReturn(new PaymentInitiationPort.Result("pay-retry", "PAID", true, null, null, null, null));
 
@@ -210,28 +229,12 @@ class UcpStripePaymentFlowTest {
 
     @Test
     void requiresActionWithoutRedirectUrlCancelsCheckoutAndPendingPayment() {
-        Map<String, Object> instrument = Map.of(
-                "id", "instr_nodev",
-                "handler_id", UcpPaymentHandlers.STRIPE_HANDLER_ID,
-                "type", "card",
-                "selected", true,
-                "credential", Map.of("type", "stripe_payment_method", "token", "pm_card_authenticationRequired"));
-        UcpCheckoutRequest request = new UcpCheckoutRequest(
-                null,
-                List.of(new com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest(
-                        "li_1",
-                        new com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest("sku-1"),
-                        1)),
-                null,
-                null,
-                Map.of("instruments", List.of(instrument)),
-                null,
-                null);
+        UcpCheckoutRequest request = requestWithPayment(savedCardPayment(SAVED_METHOD_ID));
         UcpCheckoutResponse created = service.createCheckout(request, "user-1");
         when(orderPlacementPort.placeHeadless(any())).thenReturn(
                 new OrderPlacementPort.PlacedOrder("ord-nodev", 100L, "VND", "PENDING", Map.of()));
-        when(paymentInitiationPort.initiateStripePayment(eq("ord-nodev"), eq("user-1"),
-                eq("pm_card_authenticationRequired"), any(String.class), eq(created.id())))
+        when(paymentInitiationPort.initiateSavedCardPayment(eq("ord-nodev"), eq("user-1"),
+                eq(SAVED_METHOD_ID), any(String.class), eq(created.id())))
                 .thenReturn(new PaymentInitiationPort.Result("pay-nodev", "INITIATED", false, null, null, null, null));
 
         assertThatThrownBy(() -> service.completeCheckout(created.id(), request, "user-1"))
@@ -445,30 +448,13 @@ class UcpStripePaymentFlowTest {
 
     @Test
     void stripeRequiresActionReturnsThreeDsChallengeAndSyncCompletesCheckout() {
-        Map<String, Object> instrument = Map.of(
-                "id", "instr_3ds",
-                "handler_id", UcpPaymentHandlers.STRIPE_HANDLER_ID,
-                "type", "card",
-                "selected", true,
-                "credential", Map.of("type", "stripe_payment_method", "token", "pm_card_authenticationRequired"));
-        Map<String, Object> payment = Map.of("instruments", List.of(instrument));
-        UcpCheckoutRequest request = new UcpCheckoutRequest(
-                null,
-                List.of(new com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest(
-                        "li_1",
-                        new com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest("sku-1"),
-                        1)),
-                null,
-                null,
-                payment,
-                null,
-                null);
+        UcpCheckoutRequest request = requestWithPayment(savedCardPayment(SAVED_METHOD_ID));
         UcpCheckoutResponse created = service.createCheckout(request, "user-1");
         when(orderPlacementPort.placeHeadless(any())).thenReturn(
                 new OrderPlacementPort.PlacedOrder("ord-3ds", 100L, "VND", "PENDING", Map.of()));
         String challengeUrl = "https://stripe.test/3ds/pay-3ds";
-        when(paymentInitiationPort.initiateStripePayment(eq("ord-3ds"), eq("user-1"),
-                eq("pm_card_authenticationRequired"), any(String.class), eq(created.id())))
+        when(paymentInitiationPort.initiateSavedCardPayment(eq("ord-3ds"), eq("user-1"),
+                eq(SAVED_METHOD_ID), any(String.class), eq(created.id())))
                 .thenReturn(new PaymentInitiationPort.Result(
                         "pay-3ds", "INITIATED", false, challengeUrl, "secret-3ds", null, null));
 
@@ -482,9 +468,9 @@ class UcpStripePaymentFlowTest {
                 .get(0).get("config") instanceof Map<?, ?> m
                         ? UcpPaymentSanitizer.stringKeyed(m)
                         : Map.of();
-        assertThat(config.get("payment_instrument_id")).isEqualTo("instr_3ds");
+        assertThat(config.get("payment_instrument_id")).isEqualTo("instr_1");
         assertThat(config.get("url")).isEqualTo(challengeUrl);
-        assertThat(mapper.valueToTree(pending).toString()).doesNotContain("pm_card_authenticationRequired")
+        assertThat(mapper.valueToTree(pending).toString()).doesNotContain(SAVED_METHOD_ID)
                 .doesNotContain("secret-3ds");
         assertThat(pending.ucp().capabilities()).containsKey("dev.ucp.common.payment.authentication");
 
@@ -497,33 +483,17 @@ class UcpStripePaymentFlowTest {
         assertThat(completed.order().id()).isEqualTo("ord-3ds");
         assertThat(completed.actions()).isNull();
         assertThat(completed.continueUrl()).isNull();
-        assertThat(mapper.valueToTree(completed).toString()).doesNotContain("pm_card_authenticationRequired");
+        assertThat(mapper.valueToTree(completed).toString()).doesNotContain(SAVED_METHOD_ID);
     }
 
     @Test
     void stripeThreeDsSyncFailureCancelsCheckout() {
-        Map<String, Object> instrument = Map.of(
-                "id", "instr_3ds2",
-                "handler_id", UcpPaymentHandlers.STRIPE_HANDLER_ID,
-                "type", "card",
-                "selected", true,
-                "credential", Map.of("type", "stripe_payment_method", "token", "pm_card_authenticationRequired"));
-        UcpCheckoutRequest request = new UcpCheckoutRequest(
-                null,
-                List.of(new com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest(
-                        "li_1",
-                        new com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest("sku-1"),
-                        1)),
-                null,
-                null,
-                Map.of("instruments", List.of(instrument)),
-                null,
-                null);
+        UcpCheckoutRequest request = requestWithPayment(savedCardPayment(SAVED_METHOD_ID));
         UcpCheckoutResponse created = service.createCheckout(request, "user-1");
         when(orderPlacementPort.placeHeadless(any())).thenReturn(
                 new OrderPlacementPort.PlacedOrder("ord-3ds2", 100L, "VND", "PENDING", Map.of()));
-        when(paymentInitiationPort.initiateStripePayment(eq("ord-3ds2"), eq("user-1"),
-                eq("pm_card_authenticationRequired"), any(String.class), eq(created.id())))
+        when(paymentInitiationPort.initiateSavedCardPayment(eq("ord-3ds2"), eq("user-1"),
+                eq(SAVED_METHOD_ID), any(String.class), eq(created.id())))
                 .thenReturn(new PaymentInitiationPort.Result(
                         "pay-3ds2", "INITIATED", false, "https://stripe.test/3ds/pay-3ds2", "secret", null, null));
         UcpCheckoutResponse pending = service.completeCheckout(created.id(), request, "user-1");
@@ -545,9 +515,13 @@ class UcpStripePaymentFlowTest {
             assertThat(schema).isNotNull();
             assertThat(spec).isNotNull();
             assertThat(new String(spec.readAllBytes(), StandardCharsets.UTF_8))
-                    .contains(UcpPaymentHandlers.STRIPE_HANDLER_KEY);
-            assertThat(mapper.readTree(schema).at("/$id").asText())
+                    .contains(UcpPaymentHandlers.STRIPE_HANDLER_KEY)
+                    .doesNotContain("pm_card_visa");
+            var schemaTree = mapper.readTree(schema);
+            assertThat(schemaTree.at("/$id").asText())
                     .isEqualTo(UcpPaymentHandlers.STRIPE_SCHEMA_URL);
+            assertThat(schemaTree.at("/properties/config/properties/credential_type/const").asText())
+                    .isEqualTo(UcpPaymentHandlers.SAVED_CARD_CREDENTIAL_TYPE);
         }
     }
 }
