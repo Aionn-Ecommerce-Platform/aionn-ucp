@@ -545,8 +545,9 @@ public class UcpCheckoutApplicationService {
                         validateResponseSchema(response);
                         return response;
                     }
-                    // Best-effort cleanup: fails any pending payment (e.g. terminal initiation error)
-                    // so the backend PaymentFailed flow cancels the placed order.
+                    // Best-effort cleanup: ask the backend to fail any pending payment so the
+                    // placed order can be cancelled; uncancellable redirect payments (VNPay)
+                    // are failed by the backend payment timeout sweep (20 minutes on prod).
                     cancelPendingPaymentBestEffort(placedOrder.orderId());
                     UcpCheckoutSession canceled = completing.withCanceledForOrder(
                             placedOrder.orderId(), now, completing.priceSnapshot());
