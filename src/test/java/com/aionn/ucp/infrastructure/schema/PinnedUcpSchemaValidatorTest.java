@@ -112,6 +112,89 @@ class PinnedUcpSchemaValidatorTest {
         }
 
         @Test
+        void validatesCanonicalRequestSchemas() throws Exception {
+                String prefix = "https://ucp.dev/schemas/requests/";
+                assertThatCode(() -> validator.validateRequest(prefix + "checkout-create.json",
+                                mapper.readTree("""
+                                                {"line_items":[{"id":"li_1","item":{"id":"sku-1"},"quantity":1}],"discounts":{"codes":["SAVE10"]}}
+                                                """)))
+                                .doesNotThrowAnyException();
+                assertThatCode(() -> validator.validateRequest(prefix + "checkout-create.json",
+                                mapper.readTree("{\"cart_id\":\"cart-100\"}")))
+                                .doesNotThrowAnyException();
+                assertThatCode(() -> validator.validateRequest(prefix + "checkout-update.json",
+                                mapper.readTree("""
+                                                {"line_items":[{"id":"li_1","item":{"id":"sku-1"},"quantity":2}],"discounts":{"codes":[]}}
+                                                """)))
+                                .doesNotThrowAnyException();
+                assertThatCode(() -> validator.validateRequest(prefix + "checkout-complete.json",
+                                mapper.readTree("""
+                                                {"payment":{"instruments":[{"id":"instr_1","handler_id":"cod","type":"cash","selected":true}]}}
+                                                """)))
+                                .doesNotThrowAnyException();
+                assertThatCode(() -> validator.validateRequest(prefix + "cart-create.json",
+                                mapper.readTree("""
+                                                {"line_items":[{"id":"li_1","item":{"id":"sku-1"},"quantity":1}],"discounts":{"codes":["SAVE10"]}}
+                                                """)))
+                                .doesNotThrowAnyException();
+                assertThatCode(() -> validator.validateRequest(prefix + "catalog-search.json",
+                                mapper.readTree("{\"query\":\"phone\",\"pagination\":{\"limit\":5}}")))
+                                .doesNotThrowAnyException();
+                assertThatCode(() -> validator.validateRequest(prefix + "catalog-lookup.json",
+                                mapper.readTree("{\"ids\":[\"sku-1\"]}")))
+                                .doesNotThrowAnyException();
+                assertThatCode(() -> validator.validateRequest(prefix + "catalog-product.json",
+                                mapper.readTree("{\"id\":\"sku-1\"}")))
+                                .doesNotThrowAnyException();
+        }
+
+        @Test
+        void rejectsInvalidCanonicalRequests() throws Exception {
+                String prefix = "https://ucp.dev/schemas/requests/";
+                assertThatThrownBy(() -> validator.validateRequest(prefix + "checkout-create.json",
+                                mapper.readTree("{\"discounts\":{\"codes\":[\"SAVE10\"]}}")))
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("failed validation");
+                assertThatThrownBy(() -> validator.validateRequest(prefix + "checkout-create.json",
+                                mapper.readTree("{\"cart_id\":\"   \"}")))
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("failed validation");
+                assertThatThrownBy(() -> validator.validateRequest(prefix + "checkout-create.json",
+                                mapper.readTree("{\"line_items\":[]}")))
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("failed validation");
+                assertThatThrownBy(() -> validator.validateRequest(prefix + "checkout-update.json",
+                                mapper.readTree("{\"discounts\":{\"codes\":[]}}")))
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("failed validation");
+                assertThatThrownBy(() -> validator.validateRequest(prefix + "checkout-complete.json",
+                                mapper.readTree("{}")))
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("failed validation");
+                assertThatThrownBy(() -> validator.validateRequest(prefix + "cart-create.json",
+                                mapper.readTree(
+                                                "{\"line_items\":[{\"id\":\"li_1\",\"item\":{\"id\":\"sku-1\"},\"quantity\":1}],\"discounts\":{\"codes\":\"SAVE10\"}}")))
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("failed validation");
+                assertThatThrownBy(() -> validator.validateRequest(prefix + "cart-update.json",
+                                mapper.readTree("{\"line_items\":[{\"id\":\"li_1\",\"item\":{\"id\":\"sku-1\"}}]}")))
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("failed validation");
+                assertThatThrownBy(() -> validator.validateRequest(prefix + "catalog-search.json",
+                                mapper.readTree("{\"query\":\"phone\",\"pagination\":{\"limit\":0}}")))
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("failed validation");
+                assertThatThrownBy(() -> validator.validateRequest(prefix + "catalog-lookup.json",
+                                mapper.readTree("{\"ids\":[]}")))
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("failed validation");
+                assertThatThrownBy(() -> validator.validateRequest(prefix + "catalog-product.json",
+                                mapper.readTree("{}")))
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("failed validation");
+        }
+
+        @Test
         void defaultConstructorInitializesSuccessfully() {
                 PinnedUcpSchemaValidator defaultValidator = new PinnedUcpSchemaValidator();
                 UcpErrorResponse error = UcpErrorResponse.of("2026-08-25", "err", "msg", "recoverable");

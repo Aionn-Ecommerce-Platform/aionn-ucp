@@ -5,7 +5,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
-/** Canonical models for UCP Identity Linking (dev.ucp.common.identity_linking). */
+
 public final class UcpIdentityModels {
 
         private UcpIdentityModels() {

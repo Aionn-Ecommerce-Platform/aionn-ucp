@@ -1,8 +1,10 @@
 package com.aionn.ucp.domain.model;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 public record UcpCheckoutSession(
@@ -21,7 +23,7 @@ public record UcpCheckoutSession(
         Map<String, Long> priceSnapshot,
         Map<String, Object> payment,
         Map<String, Object> fulfillment,
-        String voucherCode,
+        List<String> voucherCodes,
         long version) {
 
     public UcpCheckoutSession {
@@ -31,6 +33,7 @@ public record UcpCheckoutSession(
         priceSnapshot = priceSnapshot != null ? Collections.unmodifiableMap(new LinkedHashMap<>(priceSnapshot)) : Map.of();
         payment = payment != null ? Collections.unmodifiableMap(new LinkedHashMap<>(payment)) : null;
         fulfillment = fulfillment != null ? Collections.unmodifiableMap(new LinkedHashMap<>(fulfillment)) : null;
+        voucherCodes = voucherCodes != null ? List.copyOf(new ArrayList<>(voucherCodes)) : List.of();
     }
 
     public UcpCheckoutSession(
@@ -48,7 +51,8 @@ public record UcpCheckoutSession(
             Instant expiresAt,
             Map<String, Long> priceSnapshot,
             long version) {
-        this(id, userId, cartId, status, currency, items, buyer, context, orderId, createdAt, updatedAt, expiresAt, priceSnapshot, null, null, null, version);
+        this(id, userId, cartId, status, currency, items, buyer, context, orderId, createdAt, updatedAt, expiresAt,
+                priceSnapshot, null, null, List.of(), version);
     }
 
     public UcpCheckoutSession(
@@ -65,7 +69,8 @@ public record UcpCheckoutSession(
             Instant updatedAt,
             Instant expiresAt,
             Map<String, Long> priceSnapshot) {
-        this(id, userId, cartId, status, currency, items, buyer, context, orderId, createdAt, updatedAt, expiresAt, priceSnapshot, null, null, null, 1L);
+        this(id, userId, cartId, status, currency, items, buyer, context, orderId, createdAt, updatedAt, expiresAt,
+                priceSnapshot, null, null, List.of(), 1L);
     }
 
     public UcpCheckoutSession(
@@ -81,7 +86,29 @@ public record UcpCheckoutSession(
             Instant createdAt,
             Instant updatedAt,
             Instant expiresAt) {
-        this(id, userId, cartId, status, currency, items, buyer, context, orderId, createdAt, updatedAt, expiresAt, Map.of(), null, null, null, 1L);
+        this(id, userId, cartId, status, currency, items, buyer, context, orderId, createdAt, updatedAt, expiresAt,
+                Map.of(), null, null, List.of(), 1L);
+    }
+
+    public UcpCheckoutSession(
+            String id,
+            String userId,
+            String cartId,
+            String status,
+            String currency,
+            Map<String, Integer> items,
+            Map<String, Object> buyer,
+            Map<String, Object> context,
+            String orderId,
+            Instant createdAt,
+            Instant updatedAt,
+            Instant expiresAt,
+            Map<String, Long> priceSnapshot,
+            Map<String, Object> payment,
+            Map<String, Object> fulfillment,
+            List<String> voucherCodes) {
+        this(id, userId, cartId, status, currency, items, buyer, context, orderId, createdAt, updatedAt, expiresAt,
+                priceSnapshot, payment, fulfillment, voucherCodes, 1L);
     }
 
     public boolean isExpired(Instant now) {
@@ -98,6 +125,53 @@ public record UcpCheckoutSession(
 
     public boolean isCompleting() {
         return "completing".equalsIgnoreCase(status);
+    }
+
+    public boolean isCompleteInProgress() {
+        return "complete_in_progress".equalsIgnoreCase(status);
+    }
+
+    public UcpCheckoutSession withIncomplete(Instant now) {
+        return new UcpCheckoutSession(
+                id,
+                userId,
+                cartId,
+                "incomplete",
+                currency,
+                items,
+                buyer,
+                context,
+                orderId,
+                createdAt,
+                now,
+                expiresAt,
+                priceSnapshot,
+                payment,
+                fulfillment,
+                voucherCodes,
+                version + 1);
+    }
+
+    public UcpCheckoutSession withCanceledForOrder(String placedOrderId, Instant now,
+            Map<String, Long> canceledPriceSnapshot) {
+        return new UcpCheckoutSession(
+                id,
+                userId,
+                cartId,
+                "canceled",
+                currency,
+                items,
+                buyer,
+                context,
+                placedOrderId,
+                createdAt,
+                now,
+                expiresAt,
+                canceledPriceSnapshot != null ? canceledPriceSnapshot : priceSnapshot,
+                payment,
+                fulfillment,
+                voucherCodes,
+                version + 1);
     }
 
     public UcpCheckoutSession withCompleting(Instant now) {
@@ -117,7 +191,34 @@ public record UcpCheckoutSession(
                 priceSnapshot,
                 payment,
                 fulfillment,
-                voucherCode,
+                voucherCodes,
+                version + 1);
+    }
+
+    public UcpCheckoutSession withPaymentAction(String placedOrderId, Map<String, Object> paymentWithAction,
+            Instant now) {
+        return withPaymentAction(placedOrderId, paymentWithAction, now, priceSnapshot);
+    }
+
+    public UcpCheckoutSession withPaymentAction(String placedOrderId, Map<String, Object> paymentWithAction,
+            Instant now, Map<String, Long> placedPriceSnapshot) {
+        return new UcpCheckoutSession(
+                id,
+                userId,
+                cartId,
+                "complete_in_progress",
+                currency,
+                items,
+                buyer,
+                context,
+                placedOrderId,
+                createdAt,
+                now,
+                expiresAt,
+                placedPriceSnapshot != null ? placedPriceSnapshot : priceSnapshot,
+                paymentWithAction,
+                fulfillment,
+                voucherCodes,
                 version + 1);
     }
 
@@ -129,19 +230,19 @@ public record UcpCheckoutSession(
     public UcpCheckoutSession withUpdatedItems(Map<String, Integer> newItems, Map<String, Object> newBuyer,
             Map<String, Object> newContext, String newCurrency, Instant now, Map<String, Long> newPriceSnapshot) {
         return withUpdatedItems(newItems, newBuyer, newContext, newCurrency, now, newPriceSnapshot, payment, fulfillment,
-                voucherCode);
+                voucherCodes);
     }
 
     public UcpCheckoutSession withUpdatedItems(Map<String, Integer> newItems, Map<String, Object> newBuyer,
             Map<String, Object> newContext, String newCurrency, Instant now, Map<String, Long> newPriceSnapshot,
             Map<String, Object> newPayment, Map<String, Object> newFulfillment) {
         return withUpdatedItems(newItems, newBuyer, newContext, newCurrency, now, newPriceSnapshot, newPayment,
-                newFulfillment, voucherCode);
+                newFulfillment, voucherCodes);
     }
 
     public UcpCheckoutSession withUpdatedItems(Map<String, Integer> newItems, Map<String, Object> newBuyer,
             Map<String, Object> newContext, String newCurrency, Instant now, Map<String, Long> newPriceSnapshot,
-            Map<String, Object> newPayment, Map<String, Object> newFulfillment, String newVoucherCode) {
+            Map<String, Object> newPayment, Map<String, Object> newFulfillment, List<String> newVoucherCodes) {
         return new UcpCheckoutSession(
                 id,
                 userId,
@@ -158,7 +259,7 @@ public record UcpCheckoutSession(
                 newPriceSnapshot != null ? newPriceSnapshot : priceSnapshot,
                 newPayment != null ? newPayment : payment,
                 newFulfillment != null ? newFulfillment : fulfillment,
-                newVoucherCode != null ? newVoucherCode : voucherCode,
+                newVoucherCodes != null ? newVoucherCodes : voucherCodes,
                 version + 1);
     }
 
@@ -180,7 +281,7 @@ public record UcpCheckoutSession(
                 priceSnapshot,
                 newPayment != null ? newPayment : payment,
                 newFulfillment != null ? newFulfillment : fulfillment,
-                voucherCode,
+                voucherCodes,
                 version + 1);
     }
 
@@ -205,7 +306,7 @@ public record UcpCheckoutSession(
                 completedPriceSnapshot != null ? completedPriceSnapshot : priceSnapshot,
                 payment,
                 fulfillment,
-                voucherCode,
+                voucherCodes,
                 version + 1);
     }
 
@@ -230,7 +331,7 @@ public record UcpCheckoutSession(
                 canceledPriceSnapshot != null ? canceledPriceSnapshot : priceSnapshot,
                 payment,
                 fulfillment,
-                voucherCode,
+                voucherCodes,
                 version + 1);
     }
 }

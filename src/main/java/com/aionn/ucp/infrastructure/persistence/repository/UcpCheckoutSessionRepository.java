@@ -12,13 +12,13 @@ import java.util.Optional;
 
 public interface UcpCheckoutSessionRepository extends JpaRepository<UcpCheckoutSessionEntity, String> {
 
-    /**
-     * Atomic compare-and-set: persists the session only when the stored row still
-     * carries {@code expectedVersion} and {@code expectedStatus}. Mirrors the
-     * in-memory {@code updateIfMatches} contract against a durable store.
-     *
-     * @return number of rows updated (0 = CAS lost / state changed concurrently)
-     */
+
+
+
+
+
+
+
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
             UPDATE UcpCheckoutSessionEntity e
@@ -35,7 +35,7 @@ public interface UcpCheckoutSessionRepository extends JpaRepository<UcpCheckoutS
                    e.priceSnapshot = :#{#s.priceSnapshot},
                    e.payment       = :#{#s.payment},
                    e.fulfillment   = :#{#s.fulfillment},
-                   e.voucherCode   = :#{#s.voucherCode},
+                   e.voucherCodes  = :#{#s.voucherCodes},
                    e.version       = :#{#s.version}
              WHERE e.id       = :#{#s.id}
                AND e.version  = :expectedVersion

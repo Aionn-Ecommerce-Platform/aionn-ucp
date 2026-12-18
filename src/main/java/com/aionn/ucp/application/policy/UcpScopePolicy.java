@@ -3,11 +3,11 @@ package com.aionn.ucp.application.policy;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-/**
- * Maps UCP operations to the scopes an agent must hold. Scope names are deliberately
- * capability shaped, while the legacy identity permissions remain accepted so existing
- * agent identities keep working after UCP is wired to them.
- */
+
+
+
+
+
 public final class UcpScopePolicy {
 
     public static final String CART_READ = "ucp.cart.read";
@@ -19,7 +19,7 @@ public final class UcpScopePolicy {
     public static final String IDENTITY_LINK = "ucp.identity.link";
     public static final String FULL_ACCESS = "ucp.full";
 
-    /** Legacy default written by agent creation: read-only baseline, no side effects. */
+
     public static final String BASIC = "scope:basic";
     public static final String FULL = "scope:full";
 
@@ -73,11 +73,11 @@ public final class UcpScopePolicy {
         return required.stream().anyMatch(effective::contains);
     }
 
-    /**
-     * Expands legacy scope markers into the concrete scopes they stand for. {@code scope:basic}
-     * is the historical agent-creation default and grants read-only access; it deliberately does
-     * not imply writes or order placement.
-     */
+
+
+
+
+
     private static Set<String> expand(Set<String> granted) {
         if (!granted.contains(BASIC) && !granted.contains(FULL)) {
             return granted;

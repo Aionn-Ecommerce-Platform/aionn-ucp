@@ -72,11 +72,14 @@ class JpaUcpCheckoutSessionAdapterTest {
                 .thenReturn(Optional.of(entity("expired-open", "incomplete", NOW.minusSeconds(60))));
         when(repository.findById("expired-done"))
                 .thenReturn(Optional.of(entity("expired-done", "completed", NOW.minusSeconds(60))));
+        when(repository.findById("expired-pending"))
+                .thenReturn(Optional.of(entity("expired-pending", "complete_in_progress", NOW.minusSeconds(60))));
         when(repository.findById("active"))
                 .thenReturn(Optional.of(entity("active", "incomplete", NOW.plusSeconds(60))));
 
         assertThat(adapter.findById("expired-open")).isEmpty();
         assertThat(adapter.findById("expired-done")).isPresent();
+        assertThat(adapter.findById("expired-pending")).isPresent();
         assertThat(adapter.findById("active")).isPresent();
         assertThat(adapter.findById(null)).isEmpty();
     }
@@ -117,7 +120,7 @@ class JpaUcpCheckoutSessionAdapterTest {
         return new UcpCheckoutSession(id, "user-1", "cart-1", status, "VND", Map.of("sku-1", 1),
                 Map.of("name", "Buyer"), Map.of("ip", "127.0.0.1"), null,
                 NOW, NOW, expiresAt, Map.of("sku-1", 1000L), Map.of("handler", "vnpay"),
-                Map.of("service", "standard"), "SUMMER", 0L);
+                Map.of("service", "standard"), List.of("SUMMER"), 0L);
     }
 
     private static UcpCheckoutSessionEntity entity(String id, String status, Instant expiresAt) {

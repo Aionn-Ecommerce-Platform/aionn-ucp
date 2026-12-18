@@ -90,7 +90,7 @@ class UcpCartApplicationServiceTest {
                 assertThat(response.lineItems().get(0).quantity()).isEqualTo(2);
                 assertThat(response.lineItems().get(0).totals().get(0).amount()).isEqualTo(3998L);
                 assertThat(response.totals().get(0).amount()).isEqualTo(3998L);
-                verify(schemaValidator).validate(eq(UcpCartApplicationService.CART_SCHEMA_URI), any());
+                verify(schemaValidator).validate(eq("https://ucp.dev/schemas/shopping/discount.json#/$defs/dev.ucp.shopping.cart"), any());
         }
 
         @Test
@@ -237,6 +237,75 @@ class UcpCartApplicationServiceTest {
         }
 
         @Test
+        void updateCartPreservesExistingVoucherCodesWhenDiscountsOmitted() {
+                CartOperationsPort.CartSnapshot existing = new CartOperationsPort.CartSnapshot(
+                                "cart-vouch", "user_upd", Map.of("sku-1", 1), "PLAT10", "SHOP20", "SHIP30",
+                                now, now);
+                when(cartPort.findCartById("cart-vouch")).thenReturn(Optional.of(existing));
+                UcpCartRequest request = new UcpCartRequest(
+                                List.of(new UcpLineItemRequest(null, new UcpItemRequest("sku-1"), 2)),
+                                null, null, null);
+                PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
+                                "sku-1", "merchant-1", BigDecimal.valueOf(5.00), "USD", true);
+                when(pricingPort.resolvePricing(List.of("sku-1"))).thenReturn(Map.of("sku-1", pricing));
+                CartOperationsPort.CartSnapshot afterSave = new CartOperationsPort.CartSnapshot(
+                                "cart-vouch", "user_upd", Map.of("sku-1", 2), "PLAT10", "SHOP20", "SHIP30",
+                                now, now);
+                when(cartPort.saveCartItems(eq("cart-vouch"), eq("user_upd"), any())).thenReturn(afterSave);
+
+                UcpCartResponse response = service.updateCart("cart-vouch", request, "user_upd");
+
+                assertThat(response.discounts()).isNotNull();
+                assertThat(response.discounts().toString())
+                                .contains("PLAT10").contains("SHOP20").contains("SHIP30");
+                org.mockito.Mockito.verify(cartPort, org.mockito.Mockito.never())
+                                .applyVoucherCodes(anyString(), anyString(), any());
+        }
+
+        @Test
+        void updateCartWithEmptyDiscountCodesClearsVouchers() {
+                CartOperationsPort.CartSnapshot existing = new CartOperationsPort.CartSnapshot(
+                                "cart-clear", "user_upd", Map.of("sku-1", 1), "PLAT10", null, null, now, now);
+                when(cartPort.findCartById("cart-clear")).thenReturn(Optional.of(existing));
+                UcpCartRequest request = new UcpCartRequest(
+                                List.of(new UcpLineItemRequest(null, new UcpItemRequest("sku-1"), 1)),
+                                null, null, Map.of("codes", List.of()));
+                PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
+                                "sku-1", "merchant-1", BigDecimal.valueOf(5.00), "USD", true);
+                when(pricingPort.resolvePricing(List.of("sku-1"))).thenReturn(Map.of("sku-1", pricing));
+                CartOperationsPort.CartSnapshot cleared = new CartOperationsPort.CartSnapshot(
+                                "cart-clear", "user_upd", Map.of("sku-1", 1), null, now, now);
+                when(cartPort.applyVoucherCodes("cart-clear", "user_upd", List.of())).thenReturn(cleared);
+                when(cartPort.saveCartItems(eq("cart-clear"), eq("user_upd"), any())).thenReturn(cleared);
+
+                UcpCartResponse response = service.updateCart("cart-clear", request, "user_upd");
+
+                assertThat(response.discounts()).isNull();
+                verify(cartPort).applyVoucherCodes("cart-clear", "user_upd", List.of());
+        }
+
+        @Test
+        void updateCartWithRejectedVoucherCodesLeavesItemsUnchanged() {
+                CartOperationsPort.CartSnapshot existing = new CartOperationsPort.CartSnapshot(
+                                "cart-bad", "user_upd", Map.of("sku-1", 1), "PLAT10", null, null, now, now);
+                when(cartPort.findCartById("cart-bad")).thenReturn(Optional.of(existing));
+                UcpCartRequest request = new UcpCartRequest(
+                                List.of(new UcpLineItemRequest(null, new UcpItemRequest("sku-1"), 3)),
+                                null, null, Map.of("codes", List.of("BADCODE")));
+                PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
+                                "sku-1", "merchant-1", BigDecimal.valueOf(5.00), "USD", true);
+                when(pricingPort.resolvePricing(List.of("sku-1"))).thenReturn(Map.of("sku-1", pricing));
+                when(cartPort.applyVoucherCodes("cart-bad", "user_upd", List.of("BADCODE")))
+                                .thenThrow(new IllegalStateException("backend 422: voucher-not-found"));
+
+                assertThatThrownBy(() -> service.updateCart("cart-bad", request, "user_upd"))
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("voucher-not-found");
+                org.mockito.Mockito.verify(cartPort, org.mockito.Mockito.never())
+                                .saveCartItems(anyString(), anyString(), any());
+        }
+
+        @Test
         void cancelCartClearsItems() {
                 CartOperationsPort.CartSnapshot existing = new CartOperationsPort.CartSnapshot(
                                 "cart-cancel", "user-cancel", Map.of("sku-1", 1), null, now, now);
@@ -290,6 +359,162 @@ class UcpCartApplicationServiceTest {
                                         UcpProtocolException ucpEx = (UcpProtocolException) ex;
                                         assertThat(ucpEx.getStatusCode()).isEqualTo(400);
                                         assertThat(ucpEx.getErrorCode()).isEqualTo("mixed_currency_not_supported");
+                                });
+        }
+
+        @Test
+        void createCartRejectsRequestThatFailsCanonicalSchemaValidation() {
+                UcpCartApplicationService strictService = new UcpCartApplicationService(
+                                cartPort, pricingPort, catalogQueryPort,
+                                new com.aionn.ucp.infrastructure.schema.PinnedUcpSchemaValidator(),
+                                new TestUcpProtocolPolicy(), clock);
+                UcpCartRequest request = new UcpCartRequest(
+                                List.of(new UcpLineItemRequest("li_1", new UcpItemRequest("sku-1"), 1)),
+                                null, null, Map.of("codes", "SAVE10"));
+
+                assertThatThrownBy(() -> strictService.createCart(request, "user-1"))
+                                .isInstanceOf(UcpProtocolException.class)
+                                .satisfies(ex -> {
+                                        UcpProtocolException ucpEx = (UcpProtocolException) ex;
+                                        assertThat(ucpEx.getStatusCode()).isEqualTo(400);
+                                        assertThat(ucpEx.getErrorCode()).isEqualTo("invalid_request");
+                                });
+                org.mockito.Mockito.verify(cartPort, org.mockito.Mockito.never())
+                                .saveCartItems(anyString(), anyString(), any());
+        }
+
+        @Test
+        void createCartAppliesDiscountCodesAndReturnsDiscountsExtension() {
+                UcpCartRequest request = new UcpCartRequest(
+                                List.of(new UcpLineItemRequest("li_1", new UcpItemRequest("sku-100"), 1)),
+                                null, null, Map.of("codes", List.of("SAVE10")));
+
+                PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
+                                "sku-100", "merchant-1", BigDecimal.valueOf(19.99), "USD", true);
+                when(pricingPort.resolvePricing(List.of("sku-100"))).thenReturn(Map.of("sku-100", pricing));
+
+                CatalogQueryPort.ProductView productView = new CatalogQueryPort.ProductView(
+                                "prod-1", "Premium Running Shoes", "Comfortable sneakers",
+                                List.of("https://img.example/shoe.jpg"), List.of());
+                when(catalogQueryPort.findByProductOrSkuId("sku-100")).thenReturn(Optional.of(productView));
+
+                CartOperationsPort.CartSnapshot initial = new CartOperationsPort.CartSnapshot(
+                                "cart_disc", "user-1", Map.of("sku-100", 1), null, now, now);
+                CartOperationsPort.CartSnapshot withVoucher = new CartOperationsPort.CartSnapshot(
+                                "cart_disc", "user-1", Map.of("sku-100", 1), "SAVE10", null, null, now, now);
+                when(cartPort.applyVoucherCodes(anyString(), eq("user-1"), eq(List.of("SAVE10"))))
+                                .thenReturn(initial);
+                when(cartPort.saveCartItems(anyString(), anyString(), any())).thenReturn(withVoucher);
+
+                UcpCartResponse response = service.createCart(request, "user-1");
+
+                assertThat(response.discounts()).isNotNull();
+                assertThat(response.discounts().toString()).contains("SAVE10");
+                verify(cartPort).applyVoucherCodes(anyString(), eq("user-1"), eq(List.of("SAVE10")));
+        }
+
+        @Test
+        void createCartDoesNotSaveItemsWhenVoucherCodesAreRejected() {
+                UcpCartRequest request = new UcpCartRequest(
+                                List.of(new UcpLineItemRequest("li_1", new UcpItemRequest("sku-100"), 1)),
+                                null, null, Map.of("codes", List.of("BADCODE")));
+                when(pricingPort.resolvePricing(List.of("sku-100"))).thenReturn(Map.of("sku-100",
+                                new PricingQueryPort.SkuPricing("sku-100", "merchant-1",
+                                                BigDecimal.valueOf(19.99), "USD", true)));
+                when(cartPort.applyVoucherCodes(anyString(), anyString(), eq(List.of("BADCODE"))))
+                                .thenThrow(new IllegalStateException("backend 422: voucher-not-found"));
+
+                assertThatThrownBy(() -> service.createCart(request, "user-1"))
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("voucher-not-found");
+                org.mockito.Mockito.verify(cartPort, org.mockito.Mockito.never())
+                                .saveCartItems(anyString(), anyString(), any());
+        }
+
+        @Test
+        void createCartAppliesMultipleDiscountCodesAndReturnsAllCodes() {
+                UcpCartRequest request = new UcpCartRequest(
+                                List.of(new UcpLineItemRequest("li_1", new UcpItemRequest("sku-100"), 1)),
+                                null, null, Map.of("codes", List.of("PLAT10", "SHOP20", "SHIP30")));
+
+                PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
+                                "sku-100", "merchant-1", BigDecimal.valueOf(19.99), "USD", true);
+                when(pricingPort.resolvePricing(List.of("sku-100"))).thenReturn(Map.of("sku-100", pricing));
+
+                CatalogQueryPort.ProductView productView = new CatalogQueryPort.ProductView(
+                                "prod-1", "Premium Running Shoes", "Comfortable sneakers",
+                                List.of("https://img.example/shoe.jpg"), List.of());
+                when(catalogQueryPort.findByProductOrSkuId("sku-100")).thenReturn(Optional.of(productView));
+
+                CartOperationsPort.CartSnapshot initial = new CartOperationsPort.CartSnapshot(
+                                "cart_multi", "user-1", Map.of("sku-100", 1), null, now, now);
+                CartOperationsPort.CartSnapshot withVouchers = new CartOperationsPort.CartSnapshot(
+                                "cart_multi", "user-1", Map.of("sku-100", 1),
+                                "PLAT10", "SHOP20", "SHIP30", now, now);
+                when(cartPort.applyVoucherCodes(anyString(), eq("user-1"),
+                                eq(List.of("PLAT10", "SHOP20", "SHIP30")))).thenReturn(initial);
+                when(cartPort.saveCartItems(anyString(), anyString(), any())).thenReturn(withVouchers);
+
+                UcpCartResponse response = service.createCart(request, "user-1");
+
+                assertThat(response.discounts()).isNotNull();
+                assertThat(response.discounts().toString())
+                                .contains("PLAT10").contains("SHOP20").contains("SHIP30");
+                verify(cartPort).applyVoucherCodes(anyString(), eq("user-1"),
+                                eq(List.of("PLAT10", "SHOP20", "SHIP30")));
+        }
+
+        @Test
+        void createCartRejectsMoreThanThreeDiscountCodes() {
+                UcpCartRequest request = new UcpCartRequest(
+                                List.of(new UcpLineItemRequest("li_1", new UcpItemRequest("sku-100"), 1)),
+                                null, null, Map.of("codes", List.of("A", "B", "C", "D")));
+                when(pricingPort.resolvePricing(List.of("sku-100"))).thenReturn(Map.of("sku-100",
+                                new PricingQueryPort.SkuPricing("sku-100", "merchant-1",
+                                                BigDecimal.valueOf(19.99), "USD", true)));
+
+                assertThatThrownBy(() -> service.createCart(request, "user-1"))
+                                .isInstanceOf(UcpProtocolException.class)
+                                .satisfies(ex -> {
+                                        UcpProtocolException ucpEx = (UcpProtocolException) ex;
+                                        assertThat(ucpEx.getStatusCode()).isEqualTo(400);
+                                        assertThat(ucpEx.getErrorCode()).isEqualTo("invalid_request");
+                                });
+        }
+
+        @Test
+        void createCartRejectsDuplicateDiscountCodes() {
+                UcpCartRequest request = new UcpCartRequest(
+                                List.of(new UcpLineItemRequest("li_1", new UcpItemRequest("sku-100"), 1)),
+                                null, null, Map.of("codes", List.of("SAVE10", "SAVE10")));
+                when(pricingPort.resolvePricing(List.of("sku-100"))).thenReturn(Map.of("sku-100",
+                                new PricingQueryPort.SkuPricing("sku-100", "merchant-1",
+                                                BigDecimal.valueOf(19.99), "USD", true)));
+
+                assertThatThrownBy(() -> service.createCart(request, "user-1"))
+                                .isInstanceOf(UcpProtocolException.class)
+                                .satisfies(ex -> {
+                                        UcpProtocolException ucpEx = (UcpProtocolException) ex;
+                                        assertThat(ucpEx.getStatusCode()).isEqualTo(400);
+                                        assertThat(ucpEx.getErrorCode()).isEqualTo("invalid_request");
+                                });
+        }
+
+        @Test
+        void createCartRejectsCaseInsensitiveDuplicateDiscountCodes() {
+                UcpCartRequest request = new UcpCartRequest(
+                                List.of(new UcpLineItemRequest("li_1", new UcpItemRequest("sku-100"), 1)),
+                                null, null, Map.of("codes", List.of("SAVE10", "save10")));
+                when(pricingPort.resolvePricing(List.of("sku-100"))).thenReturn(Map.of("sku-100",
+                                new PricingQueryPort.SkuPricing("sku-100", "merchant-1",
+                                                BigDecimal.valueOf(19.99), "USD", true)));
+
+                assertThatThrownBy(() -> service.createCart(request, "user-1"))
+                                .isInstanceOf(UcpProtocolException.class)
+                                .satisfies(ex -> {
+                                        UcpProtocolException ucpEx = (UcpProtocolException) ex;
+                                        assertThat(ucpEx.getStatusCode()).isEqualTo(400);
+                                        assertThat(ucpEx.getErrorCode()).isEqualTo("invalid_request");
                                 });
         }
 

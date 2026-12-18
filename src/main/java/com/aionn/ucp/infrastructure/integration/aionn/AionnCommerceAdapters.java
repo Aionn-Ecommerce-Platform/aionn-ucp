@@ -7,6 +7,7 @@ import com.aionn.ucp.application.port.out.commerce.CatalogQueryPort;
 import com.aionn.ucp.application.port.out.commerce.CheckoutQuotePort;
 import com.aionn.ucp.application.port.out.commerce.OrderPlacementPort;
 import com.aionn.ucp.application.port.out.commerce.OrderSnapshotQueryPort;
+import com.aionn.ucp.application.port.out.commerce.PaymentInitiationPort;
 import com.aionn.ucp.application.port.out.commerce.PricingQueryPort;
 import com.aionn.ucp.application.port.out.commerce.UserRoleQueryPort;
 import lombok.RequiredArgsConstructor;
@@ -69,6 +70,16 @@ public class AionnCommerceAdapters {
             }
 
             @Override
+            public CartSnapshot applyVoucher(String cartId, String userId, String voucherCode) {
+                return client.applyCartVoucher(cartId, userId, voucherCode);
+            }
+
+            @Override
+            public CartSnapshot applyVoucherCodes(String cartId, String userId, List<String> voucherCodes) {
+                return client.applyCartVouchers(cartId, userId, voucherCodes);
+            }
+
+            @Override
             public CartSnapshot clearCart(String cartId, String userId) {
                 return client.clearCart(cartId, userId);
             }
@@ -88,6 +99,27 @@ public class AionnCommerceAdapters {
     @Bean
     public OrderPlacementPort orderPlacementPort() {
         return client::place;
+    }
+
+    @Bean
+    public PaymentInitiationPort paymentInitiationPort() {
+        return new PaymentInitiationPort() {
+            @Override
+            public Result initiateStripePayment(String orderId, String userId, String paymentToken,
+                    String returnUrl, String idempotencyKey) {
+                return client.initiateStripePayment(orderId, userId, paymentToken, returnUrl, idempotencyKey);
+            }
+
+            @Override
+            public Result syncPayment(String paymentId, String userId) {
+                return client.syncPayment(paymentId, userId);
+            }
+
+            @Override
+            public void cancelPendingForOrder(String orderId, String reasonCode, String reason) {
+                client.cancelPendingForOrder(orderId, reasonCode, reason);
+            }
+        };
     }
 
     @Bean

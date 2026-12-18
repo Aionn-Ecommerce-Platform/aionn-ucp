@@ -19,11 +19,11 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
-/**
- * JPA entity persisting a UCP identity link — the durable binding between a
- * platform's user (platformId + platformSubject) and an Aionn customer. Durable
- * counterpart to the in-memory adapter so links survive restart/scale-out.
- */
+
+
+
+
+
 @Entity
 @Table(name = "ucp_identity_links", indexes = {
         @Index(name = "idx_ucp_identity_links_customer", columnList = "customer_id")

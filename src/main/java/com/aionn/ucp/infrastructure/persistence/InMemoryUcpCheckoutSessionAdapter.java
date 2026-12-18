@@ -11,12 +11,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Thread-safe in-memory adapter implementing UcpCheckoutSessionPort.
- * Isolates protocol-session state without introducing unnecessary database
- * tables.
- * Includes bounded-size and TTL-based eviction for expired sessions.
- */
+
+
+
+
+
+
 @Component
 public class InMemoryUcpCheckoutSessionAdapter implements UcpCheckoutSessionPort {
 
@@ -90,7 +90,7 @@ public class InMemoryUcpCheckoutSessionAdapter implements UcpCheckoutSessionPort
             if (session == null) {
                 return Optional.empty();
             }
-            if (session.isExpired(clock.instant()) && !isTerminal(session)) {
+            if (session.isExpired(clock.instant()) && !isRetainedAfterExpiry(session)) {
                 if (store.remove(id, session)) {
                     return Optional.empty();
                 }
@@ -128,11 +128,12 @@ public class InMemoryUcpCheckoutSessionAdapter implements UcpCheckoutSessionPort
 
     public void evictExpired() {
         Instant now = clock.instant();
-        store.entrySet().removeIf(entry -> entry.getValue().isExpired(now) && !isTerminal(entry.getValue()));
+        store.entrySet().removeIf(entry -> entry.getValue().isExpired(now)
+                && !isRetainedAfterExpiry(entry.getValue()));
     }
 
-    private static boolean isTerminal(UcpCheckoutSession session) {
-        return session.isCompleted() || session.isCanceled();
+    private static boolean isRetainedAfterExpiry(UcpCheckoutSession session) {
+        return session.isCompleted() || session.isCanceled() || session.isCompleteInProgress();
     }
 
     private void evictIfNecessary() {

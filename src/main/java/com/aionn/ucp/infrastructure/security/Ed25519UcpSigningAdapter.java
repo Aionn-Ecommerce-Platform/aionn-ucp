@@ -22,15 +22,15 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-/**
- * RFC 9421 Ed25519 HTTP Message Signatures plus the RFC 7517 public JWK the
- * discovery profile publishes so platforms can verify them.
- *
- * <p>Both halves of the key pair are configured explicitly: the JDK offers no
- * supported way to derive an Ed25519 public key from a PKCS#8 seed, and
- * hand-rolling the curve arithmetic here would be a security liability. Startup
- * verifies the pair by signing and verifying a probe message.</p>
- */
+
+
+
+
+
+
+
+
+
 @Slf4j
 @Component
 public class Ed25519UcpSigningAdapter implements UcpSigningPort {
@@ -127,7 +127,7 @@ public class Ed25519UcpSigningAdapter implements UcpSigningPort {
         return Base64.getDecoder().decode(normalized);
     }
 
-    /** Fails fast when the configured halves are not a matching pair. */
+
     private static void verifyPair(PrivateKey privateKey, PublicKey publicKey) throws Exception {
         byte[] probe = "ucp-key-pair-probe".getBytes(StandardCharsets.UTF_8);
         Signature signer = Signature.getInstance(ALG);

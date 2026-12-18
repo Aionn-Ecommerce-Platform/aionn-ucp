@@ -12,6 +12,7 @@ import com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest;
 import com.aionn.ucp.adapter.rest.dto.cart.response.UcpLineItemResponse;
 import com.aionn.ucp.adapter.rest.dto.cart.UcpResponseMetadata;
 import com.aionn.ucp.adapter.rest.dto.cart.response.UcpTotalResponse;
+import com.aionn.ucp.application.UcpDiscountCodes;
 import com.aionn.ucp.application.UcpProtocolConstants;
 import com.aionn.ucp.application.policy.UcpProtocolPolicy;
 import com.aionn.ucp.application.port.out.UcpSchemaValidationPort;
@@ -25,12 +26,15 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.springframework.stereotype.Service;
 
 @Service
 public class UcpCartApplicationService {
 
     public static final String CART_SCHEMA_URI = UcpProtocolConstants.CART_SCHEMA_URI;
+    private static final String CART_CREATE_SCHEMA = "https://ucp.dev/schemas/requests/cart-create.json";
+    private static final String CART_UPDATE_SCHEMA = "https://ucp.dev/schemas/requests/cart-update.json";
     private static final int MAX_LINE_ITEMS = 100;
 
     private final CartOperationsPort cartPort;
@@ -58,6 +62,7 @@ public class UcpCartApplicationService {
     }
 
     public UcpCartResponse createCart(UcpCartRequest request, String authenticatedUserId) {
+        validateRequestSchema(CART_CREATE_SCHEMA, request);
         validateLineItems(request.lineItems());
 
         String cartId = "cart_" + IdGenerator.ulid().toLowerCase();
@@ -65,7 +70,12 @@ public class UcpCartApplicationService {
                 ? authenticatedUserId
                 : "ucp:guest:" + cartId;
 
+        Optional<List<String>> requestedCodes = UcpDiscountCodes.from(request.discounts());
         Map<String, Integer> skuQuantities = extractSkuQuantities(request.lineItems());
+        if (requestedCodes.isPresent()) {
+            // Validate/classify voucher codes first so invalid codes leave no partial cart state.
+            cartPort.applyVoucherCodes(cartId, userId, requestedCodes.get());
+        }
         CartOperationsPort.CartSnapshot saved = cartPort.saveCartItems(cartId, userId, skuQuantities);
 
         UcpCartResponse response = buildCartResponse(saved);
@@ -90,9 +100,20 @@ public class UcpCartApplicationService {
                         "$.id"));
         verifyOwnership(existing, authenticatedUserId);
 
+        if (request == null) {
+            throw new UcpProtocolException(400, "invalid_request", "Cart request must not be null", "error",
+                    "$.line_items");
+        }
+        validateRequestSchema(CART_UPDATE_SCHEMA, request);
         validateLineItems(request.lineItems());
 
+        Optional<List<String>> requestedCodes = UcpDiscountCodes.from(request.discounts());
         Map<String, Integer> skuQuantities = extractSkuQuantities(request.lineItems());
+        if (requestedCodes.isPresent()) {
+            // Voucher codes are replaced before items; backend saveCartItems preserves voucher slots,
+            // so an invalid code fails without mutating the cart.
+            cartPort.applyVoucherCodes(cartId, existing.userId(), requestedCodes.get());
+        }
         CartOperationsPort.CartSnapshot updated = cartPort.saveCartItems(cartId, existing.userId(), skuQuantities);
 
         UcpCartResponse response = buildCartResponse(updated);
@@ -264,6 +285,13 @@ public class UcpCartApplicationService {
             currency = resolvedCurrency;
         }
 
+        List<String> codes = snapshot.voucherCodes();
+        Map<String, Object> discounts = null;
+        if (!codes.isEmpty()) {
+            discounts = new LinkedHashMap<>();
+            discounts.put("codes", codes);
+        }
+
         return new UcpCartResponse(
                 ucpMetadata,
                 snapshot.cartId(),
@@ -271,7 +299,24 @@ public class UcpCartApplicationService {
                 lineItemResponses,
                 cartTotals,
                 expiresAtInstant.toString(),
-                null);
+                null,
+                discounts);
+    }
+
+    private void validateRequestSchema(String schemaUri, Object request) {
+        if (schemaValidator == null || request == null) {
+            return;
+        }
+        try {
+            schemaValidator.validateRequest(schemaUri, objectMapper.valueToTree(request));
+        } catch (RuntimeException ex) {
+            String message = ex.getMessage() == null ? "Request payload is invalid" : ex.getMessage();
+            if (message.length() > 300) {
+                message = message.substring(0, 300);
+            }
+            throw new UcpProtocolException(400, "invalid_request",
+                    "Request failed schema validation: " + message, "error", null);
+        }
     }
 
     private long toMinorUnits(BigDecimal price, String currency) {
@@ -280,7 +325,9 @@ public class UcpCartApplicationService {
 
     private void validateResponseSchema(UcpCartResponse response) {
         try {
-            schemaValidator.validate(UcpProtocolConstants.CART_SCHEMA_URI, objectMapper.valueToTree(response));
+            schemaValidator.validate(
+                    UcpProtocolConstants.SCHEMA_PREFIX + "shopping/discount.json#/$defs/dev.ucp.shopping.cart",
+                    objectMapper.valueToTree(response));
         } catch (UcpProtocolException e) {
             throw e;
         } catch (Exception e) {

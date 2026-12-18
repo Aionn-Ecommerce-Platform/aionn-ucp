@@ -6,5 +6,7 @@ public interface UcpSchemaValidationPort {
 
     void validate(String schemaUri, JsonNode payload);
 
+    void validateRequest(String schemaUri, JsonNode payload);
+
     void validateErrorResponse(JsonNode errorResponse);
 }

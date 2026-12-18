@@ -21,21 +21,20 @@ public record UcpResponseMetadata(
         return new UcpResponseMetadata(version, "success", null, null);
     }
 
-    /**
-     * Checkout responses must declare the payment handlers they accept; the pinned checkout schema
-     * makes {@code payment_handlers} a required member of the {@code ucp} object.
-     */
+
+
+
+
     public static UcpResponseMetadata checkoutSuccess(String version) {
-        Map<String, List<Map<String, Object>>> handlers = Map.of(
-                "vn.aionn.payment.cod", List.of(handler(version, "cod")),
-                "vn.aionn.payment.vnpay", List.of(handler(version, "vnpay")),
-                "vn.aionn.payment.stripe", List.of(handler(version, "stripe")));
-        return new UcpResponseMetadata(version, "success", null, handlers);
+        return checkoutSuccess(version, "test");
     }
 
-    private static Map<String, Object> handler(String version, String id) {
-        return Map.of(
-                "version", version,
-                "id", id);
+    public static UcpResponseMetadata checkoutSuccess(String version, String environment) {
+        Map<String, List<Map<String, Object>>> capabilities = new java.util.LinkedHashMap<>();
+        capabilities.put("dev.ucp.shopping.discount", List.of(Map.of("version", version)));
+        capabilities.put("dev.ucp.common.payment.authentication", List.of(
+                Map.of("version", version, "extends", "dev.ucp.shopping.checkout")));
+        return new UcpResponseMetadata(version, "success", capabilities,
+                com.aionn.ucp.application.UcpPaymentHandlers.checkoutRegistry(version, environment));
     }
 }

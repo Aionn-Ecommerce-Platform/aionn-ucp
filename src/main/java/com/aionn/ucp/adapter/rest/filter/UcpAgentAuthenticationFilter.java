@@ -159,7 +159,8 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
 
     private boolean isPublicCatalog(HttpServletRequest request) {
         String path = request.getRequestURI();
-        return path != null && (path.startsWith("/ucp/v1/catalog") || path.startsWith("/ucp/catalog"));
+        return path != null && (path.startsWith("/ucp/v1/catalog") || path.startsWith("/ucp/catalog")
+                || path.startsWith("/ucp/schemas"));
     }
 
     private AgentCredentialPort.AgentCredential authenticateAgent(String apiKey) {
@@ -209,9 +210,9 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
         request.setAttribute(ATTR_PLATFORM_ID, platformId);
     }
 
-    /**
-     * Constant-time lookup so the response doesn't reveal a matching key prefix.
-     */
+
+
+
     private String lookupPlatform(String candidate) {
         String matched = null;
         byte[] cand = candidate.getBytes(StandardCharsets.UTF_8);

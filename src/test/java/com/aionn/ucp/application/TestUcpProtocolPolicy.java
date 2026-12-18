@@ -4,7 +4,7 @@ import com.aionn.ucp.application.policy.UcpProtocolPolicy;
 
 import java.time.Duration;
 
-/** Deterministic serving policy for application-service unit tests. */
+
 public final class TestUcpProtocolPolicy implements UcpProtocolPolicy {
 
     private final String marketCurrency;

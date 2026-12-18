@@ -246,4 +246,18 @@ class UcpAgentAuthenticationFilterTest {
 
         assertThat(response.getStatus()).isEqualTo(200);
     }
+
+    @Test
+    void publicSchemasStayAccessibleWithoutCredentials() throws ServletException, IOException {
+        AgentCredentialPort credentials = mock(AgentCredentialPort.class);
+        UcpAgentAuthenticationFilter filter = new UcpAgentAuthenticationFilter(props(""), credentials);
+
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/ucp/schemas/stripe-tokenizer.json");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(request, response, chain);
+
+        assertThat(response.getStatus()).isEqualTo(200);
+    }
 }

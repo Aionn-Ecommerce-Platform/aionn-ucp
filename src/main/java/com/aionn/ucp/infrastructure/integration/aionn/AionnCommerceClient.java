@@ -7,6 +7,7 @@ import com.aionn.ucp.application.port.out.commerce.CatalogQueryPort;
 import com.aionn.ucp.application.port.out.commerce.CheckoutQuotePort;
 import com.aionn.ucp.application.port.out.commerce.OrderPlacementPort;
 import com.aionn.ucp.application.port.out.commerce.OrderSnapshotQueryPort;
+import com.aionn.ucp.application.port.out.commerce.PaymentInitiationPort;
 import com.aionn.ucp.application.port.out.commerce.PricingQueryPort;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
@@ -79,6 +80,23 @@ public class AionnCommerceClient {
         }
     }
 
+    public CartOperationsPort.CartSnapshot applyCartVoucher(String cartId, String userId, String voucherCode) {
+        return commerceRestClient.post()
+                .uri("/internal/ucp/carts/{cartId}/voucher", cartId)
+                .body(new CartVoucherRequest(userId, voucherCode))
+                .retrieve()
+                .body(CartOperationsPort.CartSnapshot.class);
+    }
+
+    public CartOperationsPort.CartSnapshot applyCartVouchers(String cartId, String userId,
+            List<String> voucherCodes) {
+        return commerceRestClient.post()
+                .uri("/internal/ucp/carts/{cartId}/vouchers", cartId)
+                .body(new CartVouchersRequest(userId, voucherCodes))
+                .retrieve()
+                .body(CartOperationsPort.CartSnapshot.class);
+    }
+
     public CartOperationsPort.CartSnapshot saveCart(String cartId, String userId,
             Map<String, Integer> items) {
         return commerceRestClient.post()
@@ -109,6 +127,31 @@ public class AionnCommerceClient {
                 .body(command)
                 .retrieve()
                 .body(OrderPlacementPort.PlacedOrder.class);
+    }
+
+    public PaymentInitiationPort.Result initiateStripePayment(String orderId, String userId, String paymentToken,
+            String returnUrl, String idempotencyKey) {
+        return commerceRestClient.post()
+                .uri("/internal/ucp/payments/initiate")
+                .body(new PaymentInitiateRequest(orderId, userId, paymentToken, "STRIPE", idempotencyKey, returnUrl))
+                .retrieve()
+                .body(PaymentInitiationPort.Result.class);
+    }
+
+    public PaymentInitiationPort.Result syncPayment(String paymentId, String userId) {
+        return commerceRestClient.post()
+                .uri(uri -> uri.path("/internal/ucp/payments/{paymentId}/sync")
+                        .queryParam("userId", userId).build(paymentId))
+                .retrieve()
+                .body(PaymentInitiationPort.Result.class);
+    }
+
+    public void cancelPendingForOrder(String orderId, String reasonCode, String reason) {
+        commerceRestClient.post()
+                .uri("/internal/ucp/payments/cancel-pending")
+                .body(new CancelPendingPaymentRequest(orderId, reasonCode, reason))
+                .retrieve()
+                .toBodilessEntity();
     }
 
     public Optional<OrderSnapshotQueryPort.OrderSnapshot> findOrder(String orderId) {
@@ -183,6 +226,19 @@ public class AionnCommerceClient {
     }
 
     public record CartSaveRequest(String userId, Map<String, Integer> items) {
+    }
+
+    public record CartVoucherRequest(String userId, String voucherCode) {
+    }
+
+    public record CartVouchersRequest(String userId, List<String> voucherCodes) {
+    }
+
+    public record PaymentInitiateRequest(String orderId, String userId, String paymentToken, String gateway,
+            String idempotencyKey, String returnUrl) {
+    }
+
+    public record CancelPendingPaymentRequest(String orderId, String reasonCode, String reason) {
     }
 
     public record RoleResponse(boolean allowed) {

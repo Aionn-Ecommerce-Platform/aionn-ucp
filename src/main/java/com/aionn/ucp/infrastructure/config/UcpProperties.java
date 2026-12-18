@@ -34,18 +34,27 @@ public record UcpProperties(
                 @DefaultValue("") String signaturePrivateKey,
                 // Matching Ed25519 X.509 SubjectPublicKeyInfo PEM/base64. It is
                 // published in the discovery profile as a public OKP JWK.
-                @DefaultValue("") String signaturePublicKey) {
+                @DefaultValue("") String signaturePublicKey,
+                @DefaultValue("test") String paymentHandlerEnvironment) {
 
         @ConstructorBinding
         public UcpProperties {
         }
 
-        /** Backwards-compatible constructor for tests/configuration using the pre-signing property set. */
         public UcpProperties(String version, String restEndpoint, String businessName,
                 Set<String> allowedSchemaPrefixes, boolean requireHttps, Capabilities capabilities,
                 String platformApiKeys, String marketCurrency, String webhookSecret) {
                 this(version, restEndpoint, businessName, allowedSchemaPrefixes, requireHttps, capabilities,
-                        platformApiKeys, marketCurrency, webhookSecret, "", "");
+                        platformApiKeys, marketCurrency, webhookSecret, "", "", "test");
+        }
+
+        public UcpProperties(String version, String restEndpoint, String businessName,
+                Set<String> allowedSchemaPrefixes, boolean requireHttps, Capabilities capabilities,
+                String platformApiKeys, String marketCurrency, String webhookSecret,
+                String signaturePrivateKey, String signaturePublicKey) {
+                this(version, restEndpoint, businessName, allowedSchemaPrefixes, requireHttps, capabilities,
+                        platformApiKeys, marketCurrency, webhookSecret, signaturePrivateKey,
+                        signaturePublicKey, "test");
         }
 
         public record Capabilities(
@@ -56,7 +65,7 @@ public record UcpProperties(
                         @DefaultValue("true") boolean identityLinking) {
         }
 
-        /** Parses {@code "platA=secretA,platB=secretB"} into apiKey → platformId; empty disables auth. */
+
         public Map<String, String> parsePlatformApiKeys() {
                 if (platformApiKeys == null || platformApiKeys.isBlank()) {
                         return Map.of();

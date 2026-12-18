@@ -10,7 +10,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 import java.util.Map;
 
-/** UCP Order DTOs for release 2026-08-25 (schemas/shopping/order.json). */
+
 public final class UcpOrderModels {
 
         private UcpOrderModels() {

@@ -415,7 +415,7 @@ class UcpCheckoutApplicationServiceTest {
                                 "USD", "CONFIRMED");
                 when(orderPlacementPort.placeHeadless(any())).thenReturn(placedOrder);
 
-                UcpCheckoutResponse response = service.completeCheckout("chk-complete", "user-1");
+                UcpCheckoutResponse response = service.completeCheckout("chk-complete", codRequest(), "user-1");
 
                 assertThat(response.status()).isEqualTo("completed");
                 assertThat(response.order()).isNotNull();
@@ -466,7 +466,7 @@ class UcpCheckoutApplicationServiceTest {
                                 "sku-inact", "m-1", BigDecimal.valueOf(10.00), "USD", false);
                 when(pricingPort.resolvePricing(List.of("sku-inact"))).thenReturn(Map.of("sku-inact", inactivePricing));
 
-                assertThatThrownBy(() -> service.completeCheckout("chk-inactive", "user-1"))
+                assertThatThrownBy(() -> service.completeCheckout("chk-inactive", codRequest(), "user-1"))
                                 .isInstanceOf(UcpProtocolException.class)
                                 .satisfies(ex -> {
                                         UcpProtocolException ucpEx = (UcpProtocolException) ex;
@@ -578,7 +578,7 @@ class UcpCheckoutApplicationServiceTest {
                                 Map.of("sku-1", BigDecimal.valueOf(10.50)));
                 when(orderPlacementPort.placeHeadless(any())).thenReturn(placed);
 
-                UcpCheckoutResponse response = service.completeCheckout("chk-placed-prices", "user-1");
+                UcpCheckoutResponse response = service.completeCheckout("chk-placed-prices", codRequest(), "user-1");
 
                 assertThat(response.status()).isEqualTo("completed");
                 assertThat(response.order().id()).isEqualTo("ord-placed-1");
@@ -640,7 +640,7 @@ class UcpCheckoutApplicationServiceTest {
 
                 when(mockPort.updateIfMatches(any(), anyLong(), any())).thenReturn(false);
 
-                assertThatThrownBy(() -> mockService.completeCheckout("chk-res-fail", "user-1"))
+                assertThatThrownBy(() -> mockService.completeCheckout("chk-res-fail", codRequest(), "user-1"))
                                 .isInstanceOf(UcpProtocolException.class)
                                 .satisfies(ex -> {
                                         UcpProtocolException ucpEx = (UcpProtocolException) ex;
@@ -679,7 +679,7 @@ class UcpCheckoutApplicationServiceTest {
                                 .thenReturn(true)
                                 .thenReturn(false);
 
-                UcpCheckoutResponse response = mockService.completeCheckout("chk-recover", "user-1");
+                UcpCheckoutResponse response = mockService.completeCheckout("chk-recover", codRequest(), "user-1");
 
                 assertThat(response.id()).isEqualTo("chk-recover");
                 assertThat(response.status()).isEqualTo("completed");
@@ -749,7 +749,7 @@ class UcpCheckoutApplicationServiceTest {
                 UcpCheckoutSession session = new UcpCheckoutSession(
                                 "chk-full", "user-1", null, "incomplete", "VND", Map.of("sku-1", 1),
                                 null, null, null, now, now, now.plusSeconds(3600), Map.of("sku-1", 5000L),
-                                payment, fulfillment, "SAVE10", 1L);
+                                payment, fulfillment, List.of("SAVE10"), 1L);
                 sessionPort.save(session);
 
                 PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
@@ -760,12 +760,12 @@ class UcpCheckoutApplicationServiceTest {
                                 "ord-full-1", 5000L, "VND", "PENDING", Map.of());
                 when(orderPlacementPort.placeHeadless(any())).thenReturn(placed);
 
-                UcpCheckoutResponse response = service.completeCheckout("chk-full", "user-1");
+                UcpCheckoutResponse response = service.completeCheckout("chk-full", codRequest(), "user-1");
 
                 assertThat(response.status()).isEqualTo("completed");
                 verify(orderPlacementPort).placeHeadless(argThat(cmd -> {
                         OrderPlacementPort.PlaceCommand c = (OrderPlacementPort.PlaceCommand) cmd;
-                        boolean paymentOk = "vnpay_handler".equals(c.paymentMethodId());
+                        boolean paymentOk = "cod".equals(c.paymentMethodId());
                         boolean voucherOk = "SAVE10".equals(c.voucherCode());
                         OrderPlacementPort.PlaceCommand.ShippingAddress a = c.shippingAddress();
                         boolean addrOk = a != null
@@ -792,7 +792,7 @@ class UcpCheckoutApplicationServiceTest {
                                 "ord-cod-1", 1000L, "USD", "PENDING", Map.of());
                 when(orderPlacementPort.placeHeadless(any())).thenReturn(placed);
 
-                service.completeCheckout("chk-cod", "user-1");
+                service.completeCheckout("chk-cod", codRequest(), "user-1");
 
                 verify(orderPlacementPort).placeHeadless(argThat(cmd -> {
                         OrderPlacementPort.PlaceCommand c = (OrderPlacementPort.PlaceCommand) cmd;
@@ -836,7 +836,7 @@ class UcpCheckoutApplicationServiceTest {
                                 sessionPort, cartPort, pricingPort, catalogQueryPort, orderPlacementPort,
                                 schemaValidator, new TestUcpProtocolPolicy(), clock, lookup);
 
-                resolvedService.completeCheckout("chk-addr", "user-1");
+                resolvedService.completeCheckout("chk-addr", codRequest(), "user-1");
 
                 verify(orderPlacementPort).placeHeadless(argThat(cmd -> {
                         OrderPlacementPort.PlaceCommand c = (OrderPlacementPort.PlaceCommand) cmd;
@@ -872,9 +872,17 @@ class UcpCheckoutApplicationServiceTest {
                                 sessionPort, cartPort, pricingPort, catalogQueryPort, orderPlacementPort,
                                 schemaValidator, new TestUcpProtocolPolicy(), clock, lookup);
 
-                assertThatThrownBy(() -> resolvedService.completeCheckout("chk-bad-addr", "user-1"))
+                assertThatThrownBy(() -> resolvedService.completeCheckout("chk-bad-addr", codRequest(), "user-1"))
                                 .isInstanceOf(UcpProtocolException.class)
                                 .satisfies(ex -> assertThat(((UcpProtocolException) ex).getStatusCode()).isEqualTo(400));
         }
+        private UcpCheckoutRequest codRequest() {
+                Map<String, Object> instrument = Map.of(
+                                "id", "instr_cod",
+                                "handler_id", "cod",
+                                "type", "cash",
+                                "selected", true);
+                return new UcpCheckoutRequest(null, null, null, null,
+                                Map.of("instruments", List.of(instrument)), null, null);
+        }
 }
-
