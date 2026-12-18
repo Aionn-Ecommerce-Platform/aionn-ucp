@@ -8,6 +8,7 @@ public final class UcpPaymentHandlers {
 
     public static final String STRIPE_HANDLER_KEY = "vn.id.tuantranpro.api.stripe_tokenizer";
     public static final String STRIPE_HANDLER_ID = "stripe_tokenizer";
+    public static final String SAVED_CARD_CREDENTIAL_TYPE = "saved_payment_method";
     public static final String STRIPE_SPEC_URL = "https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.md";
     public static final String STRIPE_SCHEMA_URL = "https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json";
     public static final String VNPAY_HANDLER_KEY = "vn.id.tuantranpro.api.vnpay";
@@ -44,7 +45,7 @@ public final class UcpPaymentHandlers {
         Map<String, Object> config = new LinkedHashMap<>();
         config.put("provider", "stripe");
         config.put("environment", environment == null || environment.isBlank() ? "test" : environment);
-        config.put("credential_type", "stripe_payment_method");
+        config.put("credential_type", SAVED_CARD_CREDENTIAL_TYPE);
         config.put("handler_id", STRIPE_HANDLER_ID);
         handler.put("config", config);
         return handler;

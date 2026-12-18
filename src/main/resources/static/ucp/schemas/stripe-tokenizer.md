@@ -1,10 +1,11 @@
-# Aionn Stripe Tokenizer Payment Handler
+# Aionn Stripe Saved Card Payment Handler
 
 Handler name: `vn.id.tuantranpro.api.stripe_tokenizer`
 
 This payment handler lets a UCP platform or AI agent pay an Aionn checkout with a
-Stripe PaymentMethod token acquired from Stripe directly. The platform never sends
-raw card details to Aionn.
+card the buyer has already saved in their Aionn account. The buyer adds cards
+through the storefront (Stripe SetupIntent); the platform never sends raw card
+details or Stripe PaymentMethod tokens to Aionn.
 
 ## Discovery config
 
@@ -16,13 +17,15 @@ The business advertises the handler in `/.well-known/ucp` under
 - `spec`: this document
 - `schema`: `https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json`
 - `available_instruments`: `[{ "type": "card" }]`
-- `config`: `{ "provider": "stripe", "environment": "...", "credential_type": "stripe_payment_method", "handler_id": "stripe_tokenizer" }`
+- `config`: `{ "provider": "stripe", "environment": "...", "credential_type": "saved_payment_method", "handler_id": "stripe_tokenizer" }`
 
 ## Instrument acquisition
 
-The platform creates a Stripe test PaymentMethod token (`pm_...`) with Stripe's
-API or Stripe.js using the business's configured Stripe account. In test mode a
-Stripe test PaymentMethod token may be used.
+The buyer selects one of the cards saved on their account. UCP clients discover
+these through the MCP tool `list_payment_methods` (or the storefront account
+page), which returns each card's `id`, `brand`, `last4`, and `status`. The
+`id` is the saved payment method identifier used only as a tool argument and is
+never echoed as a payment credential in responses.
 
 ## Completion
 
@@ -38,8 +41,8 @@ Submit the selected instrument in the checkout complete request:
         "type": "card",
         "selected": true,
         "credential": {
-          "type": "stripe_payment_method",
-          "token": "pm_..."
+          "type": "saved_payment_method",
+          "id": "<saved payment method id>"
         }
       }
     ]
@@ -47,6 +50,9 @@ Submit the selected instrument in the checkout complete request:
 }
 ```
 
-The credential is forwarded once to Aionn's backend payment service to confirm a
-Stripe PaymentIntent. It is never echoed in responses, errors, logs, or persisted
-checkout session state.
+Aionn's backend verifies that the saved card belongs to the authenticated buyer
+and is verified before confirming a Stripe PaymentIntent. The credential is
+forwarded once to the payment service and is never echoed in responses, errors,
+logs, or persisted checkout session state. Cards that require 3D Secure return
+`complete_in_progress` with a `continue_url`; cards without 3DS complete
+immediately.

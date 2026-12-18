@@ -9,7 +9,9 @@ import com.aionn.ucp.application.port.out.commerce.OrderPlacementPort;
 import com.aionn.ucp.application.port.out.commerce.OrderSnapshotQueryPort;
 import com.aionn.ucp.application.port.out.commerce.PaymentInitiationPort;
 import com.aionn.ucp.application.port.out.commerce.PricingQueryPort;
+import com.aionn.ucp.application.port.out.commerce.SavedPaymentMethodQueryPort;
 import com.aionn.ucp.application.port.out.commerce.UserRoleQueryPort;
+import com.aionn.ucp.application.port.out.commerce.VoucherWalletQueryPort;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -105,9 +107,9 @@ public class AionnCommerceAdapters {
     public PaymentInitiationPort paymentInitiationPort() {
         return new PaymentInitiationPort() {
             @Override
-            public Result initiateStripePayment(String orderId, String userId, String paymentToken,
+            public Result initiateSavedCardPayment(String orderId, String userId, String paymentMethodId,
                     String returnUrl, String idempotencyKey) {
-                return client.initiateStripePayment(orderId, userId, paymentToken, returnUrl, idempotencyKey);
+                return client.initiateSavedCardPayment(orderId, userId, paymentMethodId, returnUrl, idempotencyKey);
             }
 
             @Override
@@ -161,5 +163,15 @@ public class AionnCommerceAdapters {
     @Bean
     public UserRoleQueryPort userRoleQueryPort() {
         return client::hasRole;
+    }
+
+    @Bean
+    public SavedPaymentMethodQueryPort savedPaymentMethodQueryPort() {
+        return client::listPaymentMethods;
+    }
+
+    @Bean
+    public VoucherWalletQueryPort voucherWalletQueryPort() {
+        return client::listVouchers;
     }
 }

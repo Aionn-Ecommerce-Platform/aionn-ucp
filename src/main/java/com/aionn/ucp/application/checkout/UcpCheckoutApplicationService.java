@@ -9,6 +9,7 @@ import com.aionn.ucp.application.port.out.commerce.CheckoutQuotePort;
 import com.aionn.ucp.application.port.out.commerce.OrderPlacementPort;
 import com.aionn.ucp.application.port.out.commerce.AddressLookupPort;
 import com.aionn.ucp.application.port.out.commerce.PaymentInitiationPort;
+import com.aionn.ucp.application.port.out.commerce.SavedPaymentMethodQueryPort;
 
 import java.util.stream.Collectors;
 
@@ -77,6 +78,7 @@ public class UcpCheckoutApplicationService {
     private final AddressLookupPort addressLookupPort;
     private final CheckoutQuotePort checkoutQuotePort;
     private final PaymentInitiationPort paymentInitiationPort;
+    private final SavedPaymentMethodQueryPort savedPaymentMethodQueryPort;
     @org.springframework.beans.factory.annotation.Value("${aionn.ucp.payment-handler-environment:test}")
     private String paymentHandlerEnvironment = "test";
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -127,6 +129,22 @@ public class UcpCheckoutApplicationService {
                 protocolPolicy, clock, addressLookupPort, checkoutQuotePort, null);
     }
 
+    public UcpCheckoutApplicationService(
+            UcpCheckoutSessionPort sessionPort,
+            CartOperationsPort cartPort,
+            PricingQueryPort pricingPort,
+            CatalogQueryPort catalogQueryPort,
+            OrderPlacementPort orderPlacementPort,
+            UcpSchemaValidationPort schemaValidator,
+            UcpProtocolPolicy protocolPolicy,
+            Clock clock,
+            AddressLookupPort addressLookupPort,
+            CheckoutQuotePort checkoutQuotePort,
+            PaymentInitiationPort paymentInitiationPort) {
+        this(sessionPort, cartPort, pricingPort, catalogQueryPort, orderPlacementPort, schemaValidator,
+                protocolPolicy, clock, addressLookupPort, checkoutQuotePort, paymentInitiationPort, null);
+    }
+
     @Autowired
     public UcpCheckoutApplicationService(
             UcpCheckoutSessionPort sessionPort,
@@ -139,7 +157,8 @@ public class UcpCheckoutApplicationService {
             Clock clock,
             @Autowired(required = false) AddressLookupPort addressLookupPort,
             @Autowired(required = false) CheckoutQuotePort checkoutQuotePort,
-            @Autowired(required = false) PaymentInitiationPort paymentInitiationPort) {
+            @Autowired(required = false) PaymentInitiationPort paymentInitiationPort,
+            @Autowired(required = false) SavedPaymentMethodQueryPort savedPaymentMethodQueryPort) {
         this.sessionPort = sessionPort;
         this.cartPort = cartPort;
         this.pricingPort = pricingPort;
@@ -151,6 +170,7 @@ public class UcpCheckoutApplicationService {
         this.addressLookupPort = addressLookupPort;
         this.checkoutQuotePort = checkoutQuotePort;
         this.paymentInitiationPort = paymentInitiationPort;
+        this.savedPaymentMethodQueryPort = savedPaymentMethodQueryPort;
         for (int i = 0; i < STRIPE_COUNT; i++) {
             sessionStripes[i] = new Object();
             cartStripes[i] = new Object();
@@ -423,10 +443,13 @@ public class UcpCheckoutApplicationService {
                                 : "Unsupported payment handler: " + selectedHandlerId,
                         SEVERITY_ERROR, PATH_PAYMENT);
             }
-            String stripeToken = stripeFlow ? extractStripeToken(selectedInstrument) : null;
+            String savedPaymentMethodId = stripeFlow ? extractSavedPaymentMethodId(selectedInstrument) : null;
             if (stripeFlow && paymentInitiationPort == null) {
                 throw new UcpProtocolException(503, "payment_unavailable",
-                        "Stripe token payment is not configured", SEVERITY_ERROR, PATH_PAYMENT);
+                        "Saved card payment is not configured", SEVERITY_ERROR, PATH_PAYMENT);
+            }
+            if (stripeFlow) {
+                validateSavedPaymentMethod(savedPaymentMethodId, effective.userId());
             }
             if (vnpayFlow && paymentInitiationPort == null) {
                 throw new UcpProtocolException(503, "payment_unavailable",
@@ -493,8 +516,8 @@ public class UcpCheckoutApplicationService {
                 PaymentInitiationPort.Result paymentResult;
                 try {
                     paymentResult = stripeFlow
-                            ? paymentInitiationPort.initiateStripePayment(
-                                    placedOrder.orderId(), completing.userId(), stripeToken,
+                            ? paymentInitiationPort.initiateSavedCardPayment(
+                                    placedOrder.orderId(), completing.userId(), savedPaymentMethodId,
                                     paymentReturnUrl(placedOrder.orderId()), checkoutId)
                             : paymentInitiationPort.initiateVnpayPayment(
                                     placedOrder.orderId(), completing.userId(), null, checkoutId);
@@ -684,30 +707,43 @@ public class UcpCheckoutApplicationService {
                 .orElseGet(() -> fallbackCodes == null ? List.of() : List.copyOf(fallbackCodes));
     }
 
-    private String extractStripeToken(Map<String, Object> instrument) {
+    private String extractSavedPaymentMethodId(Map<String, Object> instrument) {
         Object credentialObj = instrument.get("credential");
         if (!(credentialObj instanceof Map<?, ?> credentialValues)) {
             throw new UcpProtocolException(400, "invalid_request",
-                    "Selected Stripe instrument requires a credential",
+                    "Selected card instrument requires a saved payment method credential",
                     SEVERITY_ERROR, "$.payment.instruments");
         }
         Map<String, Object> credential = stringKeyedMap(credentialValues);
         String type = str(credential.get("type"));
-        if (type != null && !"stripe_payment_method".equals(type)) {
+        if (!"saved_payment_method".equals(type)) {
             throw new UcpProtocolException(400, "invalid_request",
-                    "Unsupported Stripe credential type",
+                    "Unsupported card credential type; use saved_payment_method",
                     SEVERITY_ERROR, "$.payment.instruments");
         }
-        String token = str(credential.get("token"));
-        if (token == null) {
-            token = str(credential.get("id"));
-        }
-        if (token == null || !token.startsWith("pm_") || token.length() > 255) {
+        String methodId = str(credential.get("id"));
+        if (methodId == null || methodId.isBlank() || methodId.length() > 128) {
             throw new UcpProtocolException(400, "invalid_request",
-                    "Invalid Stripe payment method token",
+                    "Invalid saved payment method id",
                     SEVERITY_ERROR, "$.payment.instruments");
         }
-        return token;
+        return methodId;
+    }
+
+    private void validateSavedPaymentMethod(String paymentMethodId, String userId) {
+        if (savedPaymentMethodQueryPort == null) {
+            return;
+        }
+        List<SavedPaymentMethodQueryPort.SavedPaymentMethod> methods =
+                savedPaymentMethodQueryPort.listVerifiedForUser(userId);
+        boolean owned = methods != null && methods.stream()
+                .anyMatch(method -> paymentMethodId.equals(method.methodId())
+                        && (method.status() == null || "VERIFIED".equalsIgnoreCase(method.status())));
+        if (!owned) {
+            throw new UcpProtocolException(400, "invalid_request",
+                    "Saved payment method not found for buyer; call list_payment_methods and select a saved card",
+                    SEVERITY_ERROR, "$.payment.instruments");
+        }
     }
 
 

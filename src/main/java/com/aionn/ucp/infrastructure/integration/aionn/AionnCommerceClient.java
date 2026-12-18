@@ -9,6 +9,8 @@ import com.aionn.ucp.application.port.out.commerce.OrderPlacementPort;
 import com.aionn.ucp.application.port.out.commerce.OrderSnapshotQueryPort;
 import com.aionn.ucp.application.port.out.commerce.PaymentInitiationPort;
 import com.aionn.ucp.application.port.out.commerce.PricingQueryPort;
+import com.aionn.ucp.application.port.out.commerce.SavedPaymentMethodQueryPort;
+import com.aionn.ucp.application.port.out.commerce.VoucherWalletQueryPort;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.client.RestClient;
@@ -129,13 +131,42 @@ public class AionnCommerceClient {
                 .body(OrderPlacementPort.PlacedOrder.class);
     }
 
-    public PaymentInitiationPort.Result initiateStripePayment(String orderId, String userId, String paymentToken,
-            String returnUrl, String idempotencyKey) {
+    public PaymentInitiationPort.Result initiateSavedCardPayment(String orderId, String userId,
+            String paymentMethodId, String returnUrl, String idempotencyKey) {
+        // Authorization/route failures propagate so checkout can revert to incomplete and the
+        // buyer can retry instead of treating an integration refusal as a terminal decline.
         return commerceRestClient.post()
-                .uri("/internal/ucp/payments/initiate")
-                .body(new PaymentInitiateRequest(orderId, userId, paymentToken, "STRIPE", idempotencyKey, returnUrl))
+                .uri("/internal/ucp/payments/initiate-saved")
+                .body(new SavedPaymentRequest(orderId, userId, paymentMethodId, "STRIPE", idempotencyKey,
+                        returnUrl))
                 .retrieve()
                 .body(PaymentInitiationPort.Result.class);
+    }
+
+    public List<SavedPaymentMethodQueryPort.SavedPaymentMethod> listPaymentMethods(String userId) {
+        return commerceRestClient.get()
+                .uri("/internal/ucp/users/{userId}/payment-methods", userId)
+                .retrieve()
+                .body(new org.springframework.core.ParameterizedTypeReference<>() {
+                });
+    }
+
+    public VoucherWalletQueryPort.VoucherPage listVouchers(String userId, List<String> statuses,
+            int page, int limit) {
+        return commerceRestClient.get()
+                .uri(uriBuilder -> {
+                    uriBuilder.path("/internal/ucp/users/{userId}/vouchers")
+                            .queryParam("page", page)
+                            .queryParam("limit", limit);
+                    if (statuses != null) {
+                        for (String status : statuses) {
+                            uriBuilder.queryParam("status", status);
+                        }
+                    }
+                    return uriBuilder.build(userId);
+                })
+                .retrieve()
+                .body(VoucherWalletQueryPort.VoucherPage.class);
     }
 
     public PaymentInitiationPort.Result initiateVnpayPayment(String orderId, String userId, String returnUrl,
@@ -255,7 +286,7 @@ public class AionnCommerceClient {
     public record CartVouchersRequest(String userId, List<String> voucherCodes) {
     }
 
-    public record PaymentInitiateRequest(String orderId, String userId, String paymentToken, String gateway,
+    public record SavedPaymentRequest(String orderId, String userId, String paymentMethodId, String gateway,
             String idempotencyKey, String returnUrl) {
     }
 

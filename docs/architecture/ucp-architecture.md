@@ -43,13 +43,15 @@ A payment handler is a specification that connects platform, business, and any
 handler-specific participant; it is not one universal Aionn-to-PSP API. The
 adapter advertises three authority-bound handlers:
 
-- **Stripe tokenized card** (`vn.id.tuantranpro.api.stripe_tokenizer`, schema
+- **Stripe saved card** (`vn.id.tuantranpro.api.stripe_tokenizer`, schema
   at `https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json`).
-  Platforms acquire a Stripe PaymentMethod token (`pm_...`) from Stripe and
-  submit it in `payment.instruments[].credential`; the adapter validates the
-  selected instrument, forwards the token once to the backend internal payment
-  API (`POST /internal/ucp/payments/initiate`), and never stores or echoes the
-  credential.
+  Buyers save cards on their Aionn account through the storefront; platforms or
+  agents select one through the UCP account/MCP tool `list_payment_methods` and
+  submit its saved payment method id in `payment.instruments[].credential`.
+  The adapter validates the selected instrument and buyer ownership, forwards
+  the saved method id once to the backend internal payment API
+  (`POST /internal/ucp/payments/initiate-saved`), and never stores or echoes the
+  credential. Raw card numbers and Stripe `pm_...` tokens are rejected.
 - **VNPay hosted page** (`vn.id.tuantranpro.api.vnpay`, schema at
   `https://api.tuantranpro.id.vn/ucp/schemas/vnpay.json`). The platform submits a
   selected instrument with `handler_id: "vnpay"` and `type: "bank"`; no
@@ -223,9 +225,10 @@ from the pinned `ucp_request` annotations
 `catalog-search.json`, `catalog-lookup.json`, `catalog-product.json`) before
 any business logic runs; failures map to `400 invalid_request`. DTO binding and
 Bean Validation still apply, and the selected Stripe instrument additionally
-requires a `stripe_payment_method` credential with a `pm_...` token. The Stripe
-credential schema is published at the handler schema URL and checked for token
-shape and handler identity before forwarding. Identity-linking calls continue to
+requires a `saved_payment_method` credential with the buyer's saved payment
+method id. The Stripe credential schema is published at the handler schema URL
+and checked for credential shape, buyer ownership, and handler identity before
+forwarding. Identity-linking calls continue to
 use DTO binding and Bean Validation because the pinned spec does not define a
 canonical identity-link response payload schema. Outbound webhooks use the
 configured Ed25519/HMAC signing material, and webhook URLs are checked against
@@ -266,14 +269,14 @@ sequenceDiagram
     U->>U: Recalculate authoritative checkout snapshot
     U-->>P: Updated checkout
 
-    P->>U: Complete checkout (Stripe token, VNPay or COD + Idempotency-Key)
-    U->>U: Resolve selected advertised handler and extract opaque Stripe token (if Stripe)
+    P->>U: Complete checkout (saved Stripe card, VNPay or COD + Idempotency-Key)
+    U->>U: Resolve selected advertised handler and verify saved card ownership (if Stripe)
     U->>U: Resolve shipping destination
     U->>O: Place headless order with paymentMethodId and checkoutId idempotency key
     O->>O: Coordinate pricing, stock, voucher slots and pending order state
     O-->>U: Order reference
-    U->>C: POST /internal/ucp/payments/initiate { orderId, userId, paymentToken, gateway=STRIPE }
-    C->>Pay: Stripe PaymentIntent confirm with pm_ token
+    U->>C: POST /internal/ucp/payments/initiate-saved { orderId, userId, paymentMethodId, gateway=STRIPE }
+    C->>Pay: Stripe PaymentIntent confirm with saved card
     Pay-->>C: PAID (payment captured)
     C->>O: PaymentCaptured event approves order
     O-->>C: Order approved
@@ -311,10 +314,11 @@ During `complete`, UCP inspects the `payment.instruments` list (preferring
 `selected=true`, otherwise the first entry) and accepts only handler IDs
 advertised in discovery:
 
-- **Stripe** (`stripe_tokenizer` / `vn.id.tuantranpro.api.stripe_tokenizer`)
-  extracts the opaque `credential.token` (`pm_...`), places the headless order
-  with the handler ID as `paymentMethodId`, then calls the backend internal
-  payment endpoint with the token, return URL, and checkout ID. The backend
+- **Stripe saved card** (`stripe_tokenizer` / `vn.id.tuantranpro.api.stripe_tokenizer`)
+  validates `credential.id` as a verified card owned by the authenticated buyer
+  (listed via `list_payment_methods`), places the headless order with the
+  handler ID as `paymentMethodId`, then calls the backend internal saved-payment
+  endpoint with the method id, return URL, and checkout ID. The backend
   confirms a Stripe PaymentIntent; a captured payment publishes
   `PaymentCaptured`, which approves the order through the existing ordering
   flow. The handler uses the UCP Payment Authentication extension
@@ -367,7 +371,7 @@ pricing, and stock semantics.
 | Available and reserved stock | `inventory` | Request reservation/commit/release |
 | Voucher and discount rules | `promotion` | Expose negotiated discount extension |
 | Shipment and rate truth | `shipping` | Expose fulfillment choices and lifecycle |
-| Payment and refund truth | `payment` | Validate Stripe token / VNPay instruments, forward to backend internal payment API; backend owns Stripe PaymentIntent confirmation, VNPay return/IPN, and refund |
+| Payment and refund truth | `payment` | Validate saved-card / VNPay instruments, forward to backend internal payment API; backend owns Stripe PaymentIntent confirmation, VNPay return/IPN, and refund |
 | User, address and OAuth consent | `identity` | Implement identity-linking protocol boundary |
 | Customer communications | `notification` | Trigger through internal events |
 | Negotiated capabilities | `ucp` | Own negotiation result and protocol context |
@@ -393,7 +397,7 @@ Persist only state required for correctness, auditing, retries, or protocol
 reconstruction. Product, stock, payment, and order state remains in its owning
 module.
 
-The session stores only display-safe payment metadata (`id`, `handler_id`, `type`, `selected`, `billing_address`, `display`); `credential` and nested token/secret fields are stripped before persistence and never echoed in responses or logs. Integrators still must not submit raw card data or PAN in the UCP payload; only opaque Stripe PaymentMethod tokens are accepted by the advertised handler.
+The session stores only display-safe payment metadata (`id`, `handler_id`, `type`, `selected`, `billing_address`, `display`); `credential` and nested token/secret fields are stripped before persistence and never echoed in responses or logs. Integrators still must not submit raw card data or PAN in the UCP payload; only buyer-owned `saved_payment_method` credentials are accepted by the advertised card handler, and Stripe `pm_...` tokens are rejected.
 
 Fetched platform profiles and schemas are pinned resources rather than
 unbounded source-of-truth tables. Runtime validation is performed offline
@@ -522,7 +526,7 @@ flowchart LR
 The coupling that remains is the versioned internal HTTP contract. Keep the
 request/response DTOs aligned with the backend ports, keep outbound payloads and
 inbound requests validated through `UcpSchemaValidationPort` against the pinned
-UCP schemas, retain handler checks for Stripe tokens and VNPay redirects, and keep
+UCP schemas, retain handler checks for saved-card credentials and VNPay redirects, and keep
 transport concerns out of the domain model so future contract changes stay
 localized. Operational health is exposed at `/actuator/health` and
 `/actuator/health/readiness`; Prometheus metrics are protected by
