@@ -119,6 +119,50 @@ class UcpCatalogApplicationServiceTest {
         }
 
         @Test
+        void searchCatalogMapsListPriceForDiscountedVariants() {
+                CatalogQueryPort.VariantView discounted = new CatalogQueryPort.VariantView(
+                                "sku-1", "Perfume A (50ml)", new BigDecimal("1982000"),
+                                new BigDecimal("2339000"), "VND", true, Map.of("size", "50ml"), null);
+                CatalogQueryPort.VariantView regular = new CatalogQueryPort.VariantView(
+                                "sku-2", "Perfume A (100ml)", new BigDecimal("2500000"),
+                                new BigDecimal("2500000"), "VND", true, Map.of("size", "100ml"), null);
+                CatalogQueryPort.ProductView product = new CatalogQueryPort.ProductView(
+                                "prod-perfume", "Perfume A", "Description", List.of(), List.of(discounted, regular));
+                when(catalogQueryPort.search(any())).thenReturn(List.of(product));
+
+                UcpCatalogSearchResponse response = service.searchCatalog(
+                                new UcpCatalogSearchRequest("perfume", null, null, null, null, null));
+
+                UcpProductDto dto = response.products().get(0);
+                assertThat(dto.priceRange().min().amount()).isEqualTo(1982000L);
+                assertThat(dto.priceRange().max().amount()).isEqualTo(2500000L);
+                assertThat(dto.listPriceRange()).isNotNull();
+                assertThat(dto.listPriceRange().min().amount()).isEqualTo(2339000L);
+                assertThat(dto.listPriceRange().max().amount()).isEqualTo(2339000L);
+                assertThat(dto.variants().get(0).price().amount()).isEqualTo(1982000L);
+                assertThat(dto.variants().get(0).listPrice().amount()).isEqualTo(2339000L);
+                assertThat(dto.variants().get(1).listPrice()).isNull();
+        }
+
+        @Test
+        void searchCatalogMapsProductRatingAggregate() {
+                CatalogQueryPort.VariantView variant = new CatalogQueryPort.VariantView(
+                                "sku-rated", "Perfume Rated", new BigDecimal("100"), "VND", true, Map.of("size", "50ml"));
+                CatalogQueryPort.ProductView product = new CatalogQueryPort.ProductView(
+                                "prod-rated", "Perfume Rated", "Description", List.of(), List.of(variant),
+                                new CatalogQueryPort.RatingView(4.56, 12L));
+                when(catalogQueryPort.search(any())).thenReturn(List.of(product));
+
+                UcpCatalogSearchResponse response = service.searchCatalog(
+                                new UcpCatalogSearchRequest("perfume", null, null, null, null, null));
+
+                UcpProductDto dto = response.products().get(0);
+                assertThat(dto.rating()).isNotNull();
+                assertThat(dto.rating()).containsEntry("value", 4.56).containsEntry("scale_max", 5)
+                                .containsEntry("count", 12L);
+        }
+
+        @Test
         void searchCatalogWithEmptyResultsConformsToSchema() {
                 when(catalogQueryPort.search(any())).thenReturn(List.of());
 

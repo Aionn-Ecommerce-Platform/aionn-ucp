@@ -33,6 +33,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -40,6 +41,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 @Slf4j
 @RestController
 @RequiredArgsConstructor
+@RequestMapping("/ucp/mcp")
 public class UcpMcpController {
 
     private static final String DEFAULT_PROTOCOL_VERSION = "2025-06-18";
@@ -55,6 +57,15 @@ public class UcpMcpController {
             "ask the user if any required receiver detail is missing. Vietnamese addresses need a ward and",
             "province that resolve in the address database (for example address_locality 'Phuc Xa',",
             "address_region 'Ha Noi', address_country 'VN').",
+            "When presenting catalog results to the user: show product title, variant option labels, current price",
+            "(format VND like 1.982.000đ) and availability; when a variant has list_price (or the product has",
+            "list_price_range), show it as the original price before discount and present price as the sale price.",
+            "Never print internal identifiers in user-facing replies: product id, variant id, SKU, payment id,",
+            "or raw enum codes such as in_stock; say 'Còn hàng'/'Hết hàng' instead. Use ids only as tool arguments",
+            "such as item.id for create_cart, unless the user explicitly asks for an id. If product.rating is",
+            "present, show the aggregate rating (e.g. 4.5/5, 12 đánh giá); UCP returns only aggregate rating, not",
+            "review/comment text or sold counts, so never invent those. Use get_product when the user asks for",
+            "product details/description.",
             "Payment handlers: vnpay (handler_id 'vnpay', type 'bank', no credential) -> complete_checkout",
             "returns status 'complete_in_progress' with continue_url; show continue_url to the user to pay in",
             "a browser, wait for confirmation, then poll get_checkout until 'completed' or 'canceled'.",
@@ -73,7 +84,7 @@ public class UcpMcpController {
     private final UserRoleQueryPort userRoleQueryPort;
     private final ObjectMapper objectMapper;
 
-    @PostMapping(value = "/ucp/mcp", consumes = MediaType.APPLICATION_JSON_VALUE,
+    @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Object> handle(@RequestBody(required = false) String rawBody,
             Authentication authentication, HttpServletRequest request) {
@@ -112,14 +123,14 @@ public class UcpMcpController {
         return jsonResponse(payload);
     }
 
-    @GetMapping("/ucp/mcp")
+    @GetMapping
     public ResponseEntity<Object> rejectGet() {
         // Server-initiated SSE streams are not offered; clients use request/response POST.
         return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
                 .header("Allow", "POST, DELETE").build();
     }
 
-    @DeleteMapping("/ucp/mcp")
+    @DeleteMapping
     public ResponseEntity<Void> terminateSession() {
         // Stateless server: there is no server-side session to terminate.
         return ResponseEntity.noContent().build();
@@ -493,8 +504,13 @@ public class UcpMcpController {
 
         List<Map<String, Object>> tools = new ArrayList<>();
         tools.add(tool("search_catalog",
-                "Search Aionn product catalog. Returns products with variants (sku, price in VND, availability)."
-                        + " Use this first to find the SKU to buy.",
+                "Search Aionn product catalog. Returns products with variants: option labels, current price in VND,"
+                        + " optional list_price/list_price_range (original price before discount) and availability."
+                        + " Present to the user: product title, variant options, sale price and original price if"
+                        + " discounted, availability in natural language ('Còn hàng'/'Hết hàng'). Never show product"
+                        + " ids, variant ids, SKU ids or raw in_stock codes to the user; show aggregate rating when"
+                        + " present but never invent review/comment text. Use ids only as item.id when buying."
+                        + " Use get_product for full product details or lookup_catalog for ids.",
                 schema(Map.of(
                         "query", stringProp("Search keywords, e.g. 'Son đỏ Pure Edition'. Empty returns featured products."),
                         "filters", prop("object", "Optional filters: categories (string[]), price {min, max} in VND"),
@@ -504,7 +520,11 @@ public class UcpMcpController {
                 "Look up products/variants by product or SKU ids.",
                 schema(Map.of("ids", arrayProp("string", "Product or variant SKU ids")), List.of("ids"))));
         tools.add(tool("get_product",
-                "Get full detail for one product by id.",
+                "Get full detail for one product by product id or variant SKU id: description, options, variants with"
+                        + " current price and list_price (original price if discounted), media, availability and"
+                        + " optional rating aggregate (value, scale_max, count). Present details without printing"
+                        + " product id, variant id, SKU id or raw in_stock codes; show rating when present but never"
+                        + " invent review/comment text or sold counts.",
                 schema(Map.of(
                         "id", stringProp("Product id"),
                         "selected", arrayProp("object", "Selected options [{name, label}]"),

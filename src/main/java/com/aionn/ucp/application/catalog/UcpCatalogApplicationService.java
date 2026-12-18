@@ -193,6 +193,7 @@ public class UcpCatalogApplicationService {
                 productDto.title(),
                 productDto.description(),
                 productDto.priceRange(),
+                productDto.listPriceRange(),
                 productDto.variants(),
                 productDto.media(),
                 productDto.options(),
@@ -214,6 +215,18 @@ public class UcpCatalogApplicationService {
         return response;
     }
 
+    private static Map<String, Object> ratingMap(CatalogQueryPort.RatingView rating) {
+        if (rating == null || rating.count() <= 0 || rating.average() <= 0) {
+            return null;
+        }
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("value", Math.round(rating.average() * 100.0) / 100.0);
+        map.put("scale_min", 1);
+        map.put("scale_max", 5);
+        map.put("count", rating.count());
+        return map;
+    }
+
     private Optional<UcpProductDto> toProductDto(CatalogQueryPort.ProductView view, List<String> requestedIds,
             boolean isLookup) {
         if (view == null || view.variants() == null || view.variants().isEmpty()) {
@@ -227,6 +240,7 @@ public class UcpCatalogApplicationService {
         }
 
         UcpPriceRangeDto priceRange = calculatePriceRange(variants, currency);
+        UcpPriceRangeDto listPriceRange = calculateListPriceRange(variants, currency);
         Map<String, Set<String>> optionValuesByName = aggregateOptionValues(view.variants());
         List<UcpProductOptionDto> options = buildOptions(optionValuesByName);
         List<UcpMediaDto> media = buildMedia(view);
@@ -239,11 +253,12 @@ public class UcpCatalogApplicationService {
                 view.name(),
                 description,
                 priceRange,
+                listPriceRange,
                 variants,
                 media,
                 options,
                 null,
-                null,
+                ratingMap(view.rating()),
                 null,
                 null,
                 null,
@@ -275,6 +290,11 @@ public class UcpCatalogApplicationService {
                     isLookup);
 
             UcpPriceDto variantPrice = new UcpPriceDto(priceMinor, currency);
+            UcpPriceDto variantListPrice = null;
+            if (v.originalPrice() != null && v.price() != null
+                    && v.originalPrice().compareTo(v.price()) > 0) {
+                variantListPrice = new UcpPriceDto(UcpCurrencyUtil.toMinorUnits(v.originalPrice(), currency), currency);
+            }
             UcpAvailabilityDto availability = new UcpAvailabilityDto(v.available(),
                     v.available() ? STATUS_IN_STOCK : STATUS_OUT_OF_STOCK);
 
@@ -287,7 +307,8 @@ public class UcpCatalogApplicationService {
                     displayName,
                     desc,
                     variantPrice,
-                    v.skuId(),
+                    variantListPrice,
+                    null,
                     availability,
                     selectedOptions,
                     null,
@@ -345,6 +366,29 @@ public class UcpCatalogApplicationService {
         return new UcpPriceRangeDto(
                 new UcpPriceDto(minPrice, currency),
                 new UcpPriceDto(maxPrice, currency));
+    }
+
+    private UcpPriceRangeDto calculateListPriceRange(List<UcpVariantDto> variants, String currency) {
+        Long minListPrice = null;
+        Long maxListPrice = null;
+        for (UcpVariantDto v : variants) {
+            if (v.listPrice() == null || v.listPrice().amount() == null) {
+                continue;
+            }
+            long amount = v.listPrice().amount();
+            if (minListPrice == null || amount < minListPrice) {
+                minListPrice = amount;
+            }
+            if (maxListPrice == null || amount > maxListPrice) {
+                maxListPrice = amount;
+            }
+        }
+        if (minListPrice == null) {
+            return null;
+        }
+        return new UcpPriceRangeDto(
+                new UcpPriceDto(minListPrice, currency),
+                new UcpPriceDto(maxListPrice, currency));
     }
 
     private Map<String, Set<String>> aggregateOptionValues(List<CatalogQueryPort.VariantView> variants) {

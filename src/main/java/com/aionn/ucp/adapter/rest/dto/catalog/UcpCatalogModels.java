@@ -16,6 +16,7 @@ public final class UcpCatalogModels {
                         @JsonProperty("title") String title,
                         @JsonProperty("description") UcpDescriptionDto description,
                         @JsonProperty("price_range") UcpPriceRangeDto priceRange,
+                        @JsonProperty("list_price_range") UcpPriceRangeDto listPriceRange,
                         @JsonProperty("variants") List<UcpVariantDto> variants,
                         @JsonProperty("media") List<UcpMediaDto> media,
                         @JsonProperty("options") List<UcpProductOptionDto> options,
@@ -25,6 +26,16 @@ public final class UcpCatalogModels {
                         @JsonProperty("handle") String handle,
                         @JsonProperty("url") String url,
                         @JsonProperty("selected") List<UcpSelectedOptionDto> selected) {
+
+                public UcpProductDto(String id, String title, UcpDescriptionDto description,
+                                UcpPriceRangeDto priceRange, List<UcpVariantDto> variants,
+                                List<UcpMediaDto> media, List<UcpProductOptionDto> options,
+                                List<Map<String, Object>> categories, Map<String, Object> rating,
+                                List<String> tags, String handle, String url,
+                                List<UcpSelectedOptionDto> selected) {
+                        this(id, title, description, priceRange, null, variants, media, options,
+                                        categories, rating, tags, handle, url, selected);
+                }
         }
 
         @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -33,11 +44,20 @@ public final class UcpCatalogModels {
                         @JsonProperty("title") String title,
                         @JsonProperty("description") UcpDescriptionDto description,
                         @JsonProperty("price") UcpPriceDto price,
+                        @JsonProperty("list_price") UcpPriceDto listPrice,
                         @JsonProperty("sku") String sku,
                         @JsonProperty("availability") UcpAvailabilityDto availability,
                         @JsonProperty("options") List<UcpSelectedOptionDto> options,
                         @JsonProperty("media") List<UcpMediaDto> media,
                         @JsonProperty("inputs") List<UcpInputCorrelationDto> inputs) {
+
+                public UcpVariantDto(String id, String title, UcpDescriptionDto description,
+                                UcpPriceDto price, String sku, UcpAvailabilityDto availability,
+                                List<UcpSelectedOptionDto> options, List<UcpMediaDto> media,
+                                List<UcpInputCorrelationDto> inputs) {
+                        this(id, title, description, price, null, sku, availability, options,
+                                        media, inputs);
+                }
         }
 
         @JsonInclude(JsonInclude.Include.NON_NULL)
