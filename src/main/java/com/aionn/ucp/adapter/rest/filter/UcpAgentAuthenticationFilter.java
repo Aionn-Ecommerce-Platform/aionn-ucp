@@ -120,7 +120,9 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
         String apiKey = request.getHeader(HEADER_API_KEY);
         if (apiKey == null || apiKey.isBlank()) {
             writeError(response, HttpStatus.UNAUTHORIZED, "signature_missing",
-                    "UCP requests require a platform credential or a buyer session");
+                    "Missing agent API key: send header X-UCP-Api-Key. Create an agent key at "
+                            + "https://tuantranpro.id.vn/account/agent-identities and configure it in your "
+                            + "MCP client or HTTP headers.");
             return;
         }
 
@@ -150,7 +152,8 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
         if (platformId == null) {
             log.debug("UCP credential rejected for {}", request.getRequestURI());
             writeError(response, HttpStatus.UNAUTHORIZED, "signature_invalid",
-                    "Invalid platform credential");
+                    "Invalid or expired X-UCP-Api-Key. Check or recreate your agent key at "
+                            + "https://tuantranpro.id.vn/account/agent-identities.");
             return;
         }
         bindPlatform(platformId, request);
