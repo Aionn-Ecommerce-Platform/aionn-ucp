@@ -33,6 +33,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -40,6 +41,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 @Slf4j
 @RestController
 @RequiredArgsConstructor
+@RequestMapping("/ucp/mcp")
 public class UcpMcpController {
 
     private static final String DEFAULT_PROTOCOL_VERSION = "2025-06-18";
@@ -82,7 +84,7 @@ public class UcpMcpController {
     private final UserRoleQueryPort userRoleQueryPort;
     private final ObjectMapper objectMapper;
 
-    @PostMapping(value = "/ucp/mcp", consumes = MediaType.APPLICATION_JSON_VALUE,
+    @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Object> handle(@RequestBody(required = false) String rawBody,
             Authentication authentication, HttpServletRequest request) {
@@ -121,14 +123,14 @@ public class UcpMcpController {
         return jsonResponse(payload);
     }
 
-    @GetMapping("/ucp/mcp")
+    @GetMapping
     public ResponseEntity<Object> rejectGet() {
         // Server-initiated SSE streams are not offered; clients use request/response POST.
         return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
                 .header("Allow", "POST, DELETE").build();
     }
 
-    @DeleteMapping("/ucp/mcp")
+    @DeleteMapping
     public ResponseEntity<Void> terminateSession() {
         // Stateless server: there is no server-side session to terminate.
         return ResponseEntity.noContent().build();
