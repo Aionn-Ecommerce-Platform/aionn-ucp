@@ -70,7 +70,9 @@ public class UcpMcpController {
             "so never invent those. Use get_product when the user asks for product details/description.",
             "Before creating or updating a cart or checkout, call list_my_vouchers to show the buyer's saved",
             "vouchers (code, discount, scope, minimum order, expiry, usable state); ask which usable code to apply",
-            "and pass selected codes in discounts.codes (up to 3: platform, shop, shipping). Never invent voucher codes.",
+            "and pass selected codes in discounts.codes (up to 3: platform, shop, shipping). If list_my_vouchers",
+            "returns insufficient_scope, skip wallet discovery and ask the buyer for voucher codes manually or",
+            "continue without a voucher. Never invent voucher codes.",
             "For card payments use only cards saved on the buyer's Aionn account: call list_payment_methods, show",
             "brand and last 4 digits (e.g. 'VISA •••• 4242') and ask which card to use when several are saved;",
             "never show the method id. Pass the chosen id in complete_checkout credential",
@@ -287,8 +289,8 @@ public class UcpMcpController {
             case "list_payment_methods" -> accountService.listPaymentMethods(userId);
             case "list_my_vouchers" -> accountService.listVouchers(userId,
                     optionalText(arguments, "status"),
-                    optionalInt(arguments, "page", 0),
-                    optionalInt(arguments, "limit", 20));
+                    optionalInt(arguments, "page", 0, 0, Integer.MAX_VALUE),
+                    optionalInt(arguments, "limit", 20, 1, 50));
             default -> throw new McpToolException("unknown_tool", "Unknown tool: " + toolName);
         };
     }
@@ -365,15 +367,21 @@ public class UcpMcpController {
         return value instanceof String text ? text : null;
     }
 
-    private static int optionalInt(Map<String, Object> arguments, String key, int defaultValue) {
+    private static int optionalInt(Map<String, Object> arguments, String key, int defaultValue,
+            int min, int max) {
         Object value = arguments.get(key);
         if (value == null) {
             return defaultValue;
         }
-        if (value instanceof Number number) {
-            return number.intValue();
+        if (!(value instanceof Integer || value instanceof Long)) {
+            throw new McpToolException("invalid_request", "Argument must be an integer: " + key);
         }
-        throw new McpToolException("invalid_request", "Argument must be an integer: " + key);
+        long number = ((Number) value).longValue();
+        if (number < min || number > max) {
+            throw new McpToolException("invalid_request",
+                    "Argument " + key + " must be between " + min + " and " + max);
+        }
+        return (int) number;
     }
 
     private ResponseEntity<Object> jsonResponse(Object body) {
@@ -644,8 +652,10 @@ public class UcpMcpController {
                 "List voucher codes saved in the authenticated buyer's Aionn wallet, with discount, scope, type,"
                         + " minimum order value, expiry and usability. Before creating or updating a cart/checkout,"
                         + " show usable vouchers to the user, ask which to apply, then pass selected codes in"
-                        + " discounts.codes (up to 3: platform, shop, shipping). Present code, discount and minimum"
-                        + " order in VND; never invent codes. Returns {vouchers:[...], total, page, limit}.",
+                        + " discounts.codes (up to 3: platform, shop, shipping). If this tool returns"
+                        + " insufficient_scope, ask the buyer for voucher codes manually or continue without a"
+                        + " voucher. Present code, discount and minimum order in VND; never invent codes."
+                        + " Returns {vouchers:[...], total, page, limit}.",
                 schema(Map.of(
                         "status", stringProp("Optional wallet status filter: CLAIMED | RESERVED | APPLIED"
                                 + " | RELEASED | EXPIRED"),

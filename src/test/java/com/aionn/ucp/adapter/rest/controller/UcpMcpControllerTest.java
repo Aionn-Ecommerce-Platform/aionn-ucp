@@ -202,19 +202,19 @@ class UcpMcpControllerTest {
     }
 
     @Test
-    void listPaymentMethodsToolDelegatesAndRequiresOrderReadScope() throws Exception {
+    void listPaymentMethodsToolDelegatesAndRequiresAccountReadScope() throws Exception {
         SavedPaymentMethodItem card = new SavedPaymentMethodItem(
                 "method-1", "VISA", "4242", "VERIFIED", "2026-10-01T00:00:00Z");
         when(accountService.listPaymentMethods("user-1"))
                 .thenReturn(new SavedPaymentMethodsResponse(List.of(card)));
 
-        request.setAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS, Set.of("READ_CART"));
+        request.setAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS, Set.of("READ_ORDERS"));
         JsonNode denied = callTool("list_payment_methods", "{}");
         assertThat(denied.path("isError").asBoolean()).isTrue();
         assertThat(denied.at("/content/0/text").asText()).contains("insufficient_scope");
         verify(accountService, never()).listPaymentMethods("user-1");
 
-        request.setAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS, Set.of("READ_ORDERS"));
+        request.setAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS, Set.of("READ_PROFILE"));
         JsonNode allowed = callTool("list_payment_methods", "{}");
         assertThat(allowed.path("isError").asBoolean()).isFalse();
         assertThat(allowed.at("/structuredContent/payment_methods/0/id").asText()).isEqualTo("method-1");
@@ -245,11 +245,14 @@ class UcpMcpControllerTest {
     }
 
     @Test
-    void listMyVouchersRejectsNonIntegerLimit() throws Exception {
-        JsonNode result = callTool("list_my_vouchers", "{\"limit\":\"ten\"}");
+    void listMyVouchersRejectsInvalidIntegerArguments() throws Exception {
+        for (String args : List.of("{\"limit\":\"ten\"}", "{\"page\":1.5}", "{\"limit\":4294967297}",
+                "{\"limit\":0}", "{\"limit\":51}", "{\"page\":-1}")) {
+            JsonNode result = callTool("list_my_vouchers", args);
 
-        assertThat(result.path("isError").asBoolean()).isTrue();
-        assertThat(result.at("/content/0/text").asText()).contains("integer");
+            assertThat(result.path("isError").asBoolean()).isTrue();
+            assertThat(result.at("/content/0/text").asText()).contains("invalid_request");
+        }
         verify(accountService, never()).listVouchers(anyString(), any(), org.mockito.ArgumentMatchers.anyInt(),
                 org.mockito.ArgumentMatchers.anyInt());
     }

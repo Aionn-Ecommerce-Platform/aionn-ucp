@@ -371,7 +371,7 @@ pricing, and stock semantics.
 | Available and reserved stock | `inventory` | Request reservation/commit/release |
 | Voucher and discount rules | `promotion` | Expose negotiated discount extension |
 | Shipment and rate truth | `shipping` | Expose fulfillment choices and lifecycle |
-| Payment and refund truth | `payment` | Validate Stripe token / VNPay instruments, forward to backend internal payment API; backend owns Stripe PaymentIntent confirmation, VNPay return/IPN, and refund |
+| Payment and refund truth | `payment` | Validate saved-card / VNPay instruments, forward to backend internal payment API; backend owns Stripe PaymentIntent confirmation, VNPay return/IPN, and refund |
 | User, address and OAuth consent | `identity` | Implement identity-linking protocol boundary |
 | Customer communications | `notification` | Trigger through internal events |
 | Negotiated capabilities | `ucp` | Own negotiation result and protocol context |
@@ -397,7 +397,7 @@ Persist only state required for correctness, auditing, retries, or protocol
 reconstruction. Product, stock, payment, and order state remains in its owning
 module.
 
-The session stores only display-safe payment metadata (`id`, `handler_id`, `type`, `selected`, `billing_address`, `display`); `credential` and nested token/secret fields are stripped before persistence and never echoed in responses or logs. Integrators still must not submit raw card data or PAN in the UCP payload; only opaque Stripe PaymentMethod tokens are accepted by the advertised handler.
+The session stores only display-safe payment metadata (`id`, `handler_id`, `type`, `selected`, `billing_address`, `display`); `credential` and nested token/secret fields are stripped before persistence and never echoed in responses or logs. Integrators still must not submit raw card data or PAN in the UCP payload; only buyer-owned `saved_payment_method` credentials are accepted by the advertised card handler, and Stripe `pm_...` tokens are rejected.
 
 Fetched platform profiles and schemas are pinned resources rather than
 unbounded source-of-truth tables. Runtime validation is performed offline
@@ -526,7 +526,7 @@ flowchart LR
 The coupling that remains is the versioned internal HTTP contract. Keep the
 request/response DTOs aligned with the backend ports, keep outbound payloads and
 inbound requests validated through `UcpSchemaValidationPort` against the pinned
-UCP schemas, retain handler checks for Stripe tokens and VNPay redirects, and keep
+UCP schemas, retain handler checks for saved-card credentials and VNPay redirects, and keep
 transport concerns out of the domain model so future contract changes stay
 localized. Operational health is exposed at `/actuator/health` and
 `/actuator/health/readiness`; Prometheus metrics are protected by

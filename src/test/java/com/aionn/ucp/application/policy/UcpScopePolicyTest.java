@@ -59,10 +59,16 @@ class UcpScopePolicyTest {
         assertThat(UcpScopePolicy.requiredScopesForMcpTool("get_order"))
                 .contains("ucp.order.read", "READ_ORDERS");
         assertThat(UcpScopePolicy.requiredScopesForMcpTool("list_payment_methods"))
-                .contains("ucp.order.read", "READ_ORDERS");
+                .contains("ucp.account.read", "READ_PROFILE");
         assertThat(UcpScopePolicy.requiredScopesForMcpTool("list_my_vouchers"))
-                .contains("ucp.order.read", "READ_ORDERS");
+                .contains("ucp.account.read", "READ_PROFILE");
+        assertThat(UcpScopePolicy.allows(Set.of("READ_ORDERS"),
+                UcpScopePolicy.requiredScopesForMcpTool("list_my_vouchers"))).isFalse();
         assertThat(UcpScopePolicy.allows(Set.of(UcpScopePolicy.BASIC),
+                UcpScopePolicy.requiredScopesForMcpTool("list_my_vouchers"))).isFalse();
+        assertThat(UcpScopePolicy.allows(Set.of("READ_PROFILE"),
+                UcpScopePolicy.requiredScopesForMcpTool("list_my_vouchers"))).isTrue();
+        assertThat(UcpScopePolicy.allows(Set.of(UcpScopePolicy.FULL),
                 UcpScopePolicy.requiredScopesForMcpTool("list_my_vouchers"))).isTrue();
         assertThat(UcpScopePolicy.requiredScopesForMcpTool("unknown_tool")).contains("ucp.full");
     }

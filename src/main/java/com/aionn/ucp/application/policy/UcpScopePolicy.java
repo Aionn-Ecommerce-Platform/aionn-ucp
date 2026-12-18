@@ -16,6 +16,7 @@ public final class UcpScopePolicy {
     public static final String CHECKOUT_WRITE = "ucp.checkout.write";
     public static final String CHECKOUT_COMPLETE = "ucp.checkout.complete";
     public static final String ORDER_READ = "ucp.order.read";
+    public static final String ACCOUNT_READ = "ucp.account.read";
     public static final String IDENTITY_LINK = "ucp.identity.link";
     public static final String FULL_ACCESS = "ucp.full";
 
@@ -45,8 +46,8 @@ public final class UcpScopePolicy {
                 Set.of(CHECKOUT_WRITE, "WRITE_CART");
             case "get_checkout" -> Set.of(CHECKOUT_READ, "READ_CART");
             case "complete_checkout" -> Set.of(CHECKOUT_COMPLETE, "PLACE_ORDERS");
-            case "get_order", "list_payment_methods", "list_my_vouchers" ->
-                Set.of(ORDER_READ, "READ_ORDERS");
+            case "get_order" -> Set.of(ORDER_READ, "READ_ORDERS");
+            case "list_payment_methods", "list_my_vouchers" -> Set.of(ACCOUNT_READ, "READ_PROFILE");
             default -> UNKNOWN_PROTECTED_SCOPES;
         };
     }

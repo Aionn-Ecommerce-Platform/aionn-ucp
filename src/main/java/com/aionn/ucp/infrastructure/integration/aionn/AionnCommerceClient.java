@@ -133,24 +133,14 @@ public class AionnCommerceClient {
 
     public PaymentInitiationPort.Result initiateSavedCardPayment(String orderId, String userId,
             String paymentMethodId, String returnUrl, String idempotencyKey) {
-        try {
-            return commerceRestClient.post()
-                    .uri("/internal/ucp/payments/initiate-saved")
-                    .body(new SavedPaymentRequest(orderId, userId, paymentMethodId, "STRIPE", idempotencyKey,
-                            returnUrl))
-                    .retrieve()
-                    .body(PaymentInitiationPort.Result.class);
-        } catch (RestClientResponseException ex) {
-            int status = ex.getStatusCode().value();
-            // Terminal client errors become FAILED results so checkout cancels and reconciles;
-            // timeouts, throttling and 5xx stay retryable for the agent.
-            if (status >= 400 && status < 500 && status != 408 && status != 429) {
-                return new PaymentInitiationPort.Result(
-                        null, "FAILED", false, null, null, "STRIPE_INITIATION_REJECTED",
-                        "Saved card payment could not be initiated");
-            }
-            throw ex;
-        }
+        // Authorization/route failures propagate so checkout can revert to incomplete and the
+        // buyer can retry instead of treating an integration refusal as a terminal decline.
+        return commerceRestClient.post()
+                .uri("/internal/ucp/payments/initiate-saved")
+                .body(new SavedPaymentRequest(orderId, userId, paymentMethodId, "STRIPE", idempotencyKey,
+                        returnUrl))
+                .retrieve()
+                .body(PaymentInitiationPort.Result.class);
     }
 
     public List<SavedPaymentMethodQueryPort.SavedPaymentMethod> listPaymentMethods(String userId) {
