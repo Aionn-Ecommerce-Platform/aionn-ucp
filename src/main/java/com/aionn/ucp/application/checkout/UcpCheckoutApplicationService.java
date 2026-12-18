@@ -545,9 +545,9 @@ public class UcpCheckoutApplicationService {
                         validateResponseSchema(response);
                         return response;
                     }
-                    if (paymentResult == null || !failed) {
-                        cancelPendingPaymentBestEffort(placedOrder.orderId());
-                    }
+                    // Best-effort cleanup: fails any pending payment (e.g. terminal initiation error)
+                    // so the backend PaymentFailed flow cancels the placed order.
+                    cancelPendingPaymentBestEffort(placedOrder.orderId());
                     UcpCheckoutSession canceled = completing.withCanceledForOrder(
                             placedOrder.orderId(), now, completing.priceSnapshot());
                     boolean canceledSaved = sessionPort.updateIfMatches(

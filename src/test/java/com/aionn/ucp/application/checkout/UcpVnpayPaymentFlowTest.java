@@ -38,7 +38,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -236,7 +235,8 @@ class UcpVnpayPaymentFlowTest {
         var stored = sessionPort.findById(created.id()).orElseThrow();
         assertThat(stored.status()).isEqualTo("canceled");
         assertThat(stored.orderId()).isEqualTo("ord-vnpay-declined");
-        verify(paymentInitiationPort, never()).cancelPendingForOrder(any(), any(), any());
+        verify(paymentInitiationPort).cancelPendingForOrder(eq("ord-vnpay-declined"), eq("PAYMENT_FAILED"),
+                eq("Payment authentication could not be presented"));
     }
 
     @Test

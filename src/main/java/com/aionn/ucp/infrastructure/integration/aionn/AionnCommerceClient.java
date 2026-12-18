@@ -140,11 +140,23 @@ public class AionnCommerceClient {
 
     public PaymentInitiationPort.Result initiateVnpayPayment(String orderId, String userId, String returnUrl,
             String idempotencyKey) {
-        return commerceRestClient.post()
-                .uri("/internal/ucp/payments/initiate-redirect")
-                .body(new RedirectPaymentRequest(orderId, userId, "VNPAY", idempotencyKey, returnUrl))
-                .retrieve()
-                .body(PaymentInitiationPort.Result.class);
+        try {
+            return commerceRestClient.post()
+                    .uri("/internal/ucp/payments/initiate-redirect")
+                    .body(new RedirectPaymentRequest(orderId, userId, "VNPAY", idempotencyKey, returnUrl))
+                    .retrieve()
+                    .body(PaymentInitiationPort.Result.class);
+        } catch (RestClientResponseException ex) {
+            int status = ex.getStatusCode().value();
+            // Terminal client errors become FAILED results so checkout cancels and reconciles;
+            // timeouts, throttling and 5xx stay retryable for the agent.
+            if (status >= 400 && status < 500 && status != 408 && status != 429) {
+                return new PaymentInitiationPort.Result(
+                        null, "FAILED", false, null, null, "VNPAY_INITIATION_REJECTED",
+                        "VNPay payment could not be initiated");
+            }
+            throw ex;
+        }
     }
 
     public PaymentInitiationPort.Result syncPayment(String paymentId, String userId) {
