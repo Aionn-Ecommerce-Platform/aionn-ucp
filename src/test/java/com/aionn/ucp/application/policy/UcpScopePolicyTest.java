@@ -41,6 +41,27 @@ class UcpScopePolicyTest {
     }
 
     @Test
+    void mcpEndpointAuthenticatesOnlyWhileToolsEnforcePerToolScopes() {
+        assertThat(UcpScopePolicy.requiredScopes("POST", "/ucp/mcp")).isEmpty();
+        assertThat(UcpScopePolicy.requiredScopesForMcpTool("search_catalog")).isEmpty();
+        assertThat(UcpScopePolicy.requiredScopesForMcpTool("create_cart"))
+                .contains("ucp.cart.write", "WRITE_CART");
+        assertThat(UcpScopePolicy.requiredScopesForMcpTool("create_checkout"))
+                .contains("ucp.checkout.write", "WRITE_CART");
+        assertThat(UcpScopePolicy.allows(Set.of("ucp.cart.write"),
+                UcpScopePolicy.requiredScopesForMcpTool("create_checkout"))).isFalse();
+        assertThat(UcpScopePolicy.allows(Set.of("ucp.checkout.write"),
+                UcpScopePolicy.requiredScopesForMcpTool("create_checkout"))).isTrue();
+        assertThat(UcpScopePolicy.requiredScopesForMcpTool("get_checkout"))
+                .contains("ucp.checkout.read", "READ_CART");
+        assertThat(UcpScopePolicy.requiredScopesForMcpTool("complete_checkout"))
+                .contains("ucp.checkout.complete", "PLACE_ORDERS");
+        assertThat(UcpScopePolicy.requiredScopesForMcpTool("get_order"))
+                .contains("ucp.order.read", "READ_ORDERS");
+        assertThat(UcpScopePolicy.requiredScopesForMcpTool("unknown_tool")).contains("ucp.full");
+    }
+
+    @Test
     void legacyBasicScopeIsReadOnlyAndFullScopeGrantsEverything() {
         Set<String> basic = Set.of(UcpScopePolicy.BASIC);
         assertThat(UcpScopePolicy.allows(basic, Set.of(UcpScopePolicy.CART_READ))).isTrue();

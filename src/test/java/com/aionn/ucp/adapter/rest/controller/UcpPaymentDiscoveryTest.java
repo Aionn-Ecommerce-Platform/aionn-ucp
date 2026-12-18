@@ -56,6 +56,11 @@ class UcpPaymentDiscoveryTest {
                 + "/0/available_instruments/0/type").asText()).isEqualTo("bank");
         assertThat(profile.at("/ucp/payment_handlers/" + UcpPaymentHandlers.STRIPE_HANDLER_KEY + "/0/version").asText())
                 .isEqualTo("2026-08-25");
+        assertThat(profile.at("/ucp/services/dev.ucp.shopping/0/transport").asText()).isEqualTo("rest");
+        assertThat(profile.at("/ucp/services/dev.ucp.shopping/1/transport").asText()).isEqualTo("mcp");
+        assertThat(profile.at("/ucp/services/dev.ucp.shopping/1/endpoint").asText())
+                .isEqualTo("https://api.tuantranpro.id.vn/ucp/mcp");
+        assertThat(profile.at("/ucp/services/dev.ucp.shopping/1/version").asText()).isEqualTo("2026-08-25");
         assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.discount/0/schema").asText())
                 .isEqualTo("https://ucp.dev/schemas/shopping/discount.json");
         assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.checkout/0/schema").asText())

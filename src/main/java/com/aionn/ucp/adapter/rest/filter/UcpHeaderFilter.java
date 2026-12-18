@@ -172,6 +172,9 @@ public class UcpHeaderFilter extends OncePerRequestFilter {
         if (path.startsWith("/.well-known/ucp")) {
             return new EndpointInfo(CAPABILITY_DISCOVERY, "lookup");
         }
+        if (path.equals("/ucp/mcp") || path.startsWith("/ucp/mcp/")) {
+            return new EndpointInfo("mcp", "invoke");
+        }
         if (path.startsWith("/ucp/v1/carts") || path.startsWith("/ucp/carts")) {
             return resolveCartEndpoint(method, path);
         }

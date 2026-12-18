@@ -10,6 +10,14 @@ and Payment Authentication extensions, and talks to the commerce backend only th
 internal `/internal/ucp/**` API (including token and redirect payment initiation) without
 accessing the commerce database.
 
+In addition to the REST binding (`/ucp/v1/**`), the adapter exposes a Streamable HTTP
+MCP binding at `POST /ucp/mcp` (advertised in `/.well-known/ucp` with
+`"transport": "mcp"`). MCP clients authenticate with the same `X-UCP-Api-Key` header
+and get UCP shopping tools (`search_catalog`, `lookup_catalog`, `get_product`,
+`create_cart`/`get_cart`/`update_cart`/`cancel_cart`, `create_checkout`/`get_checkout`/
+`update_checkout`/`complete_checkout`/`cancel_checkout`, `get_order`); per-tool scope
+checks mirror the REST endpoints.
+
 ## Architecture
 
 ```text

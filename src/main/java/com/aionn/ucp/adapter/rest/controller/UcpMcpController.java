@@ -1,0 +1,570 @@
+package com.aionn.ucp.adapter.rest.controller;
+
+import com.aionn.ucp.adapter.rest.dto.cart.request.UcpCartRequest;
+import com.aionn.ucp.adapter.rest.dto.catalog.request.UcpCatalogLookupRequest;
+import com.aionn.ucp.adapter.rest.dto.catalog.request.UcpCatalogSearchRequest;
+import com.aionn.ucp.adapter.rest.dto.catalog.request.UcpProductDetailRequest;
+import com.aionn.ucp.adapter.rest.dto.checkout.request.UcpCheckoutRequest;
+import com.aionn.ucp.adapter.rest.filter.UcpAgentAuthenticationFilter;
+import com.aionn.ucp.adapter.rest.support.UcpCallerResolver;
+import com.aionn.ucp.application.cart.UcpCartApplicationService;
+import com.aionn.ucp.application.catalog.UcpCatalogApplicationService;
+import com.aionn.ucp.application.checkout.UcpCheckoutApplicationService;
+import com.aionn.ucp.application.order.UcpOrderApplicationService;
+import com.aionn.ucp.application.policy.UcpScopePolicy;
+import com.aionn.ucp.application.port.out.commerce.UserRoleQueryPort;
+import com.aionn.ucp.domain.exception.UcpProtocolException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.NullNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.servlet.http.HttpServletRequest;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+// Streamable HTTP MCP binding for UCP shopping tools (JSON-RPC 2.0 over POST /ucp/mcp).
+@Slf4j
+@RestController
+@RequiredArgsConstructor
+public class UcpMcpController {
+
+    private static final String DEFAULT_PROTOCOL_VERSION = "2025-06-18";
+    private static final Set<String> SUPPORTED_PROTOCOL_VERSIONS = Set.of(
+            "2024-11-05", "2025-03-26", "2025-06-18");
+    private static final String SERVER_NAME = "aionn-ucp";
+    private static final String SERVER_VERSION = "1.0.0";
+    private static final String INSTRUCTIONS = String.join(" ",
+            "Aionn Commerce UCP MCP server (storefront https://tuantranpro.id.vn).",
+            "Authenticate with header X-UCP-Api-Key; the key acts as its owner account.",
+            "Buyer and shipping details are not stored on the server: pass buyer (first_name, last_name,",
+            "email, phone_number) and fulfillment shipping destination in create_checkout arguments;",
+            "ask the user if any required receiver detail is missing. Vietnamese addresses need a ward and",
+            "province that resolve in the address database (for example address_locality 'Phuc Xa',",
+            "address_region 'Ha Noi', address_country 'VN').",
+            "Payment handlers: vnpay (handler_id 'vnpay', type 'bank', no credential) -> complete_checkout",
+            "returns status 'complete_in_progress' with continue_url; show continue_url to the user to pay in",
+            "a browser, wait for confirmation, then poll get_checkout until 'completed' or 'canceled'.",
+            "stripe_tokenizer (handler_id 'stripe_tokenizer', type 'card', credential",
+            "{type:'stripe_payment_method', token:'pm_card_visa'} succeeds immediately in test mode;",
+            "'pm_card_authenticationRequired' returns a 3DS continue_url; 'pm_card_chargeDeclined' fails with 402).",
+            "cod (handler_id 'cod', type 'cash', no credential) completes immediately.",
+            "Prices are in VND. Report checkout id, order id, status, total and",
+            "https://tuantranpro.id.vn/orders/<orderId> when finished.");
+
+    private final UcpCatalogApplicationService catalogService;
+    private final UcpCartApplicationService cartService;
+    private final UcpCheckoutApplicationService checkoutService;
+    private final UcpOrderApplicationService orderService;
+    private final UcpCallerResolver callerResolver;
+    private final UserRoleQueryPort userRoleQueryPort;
+    private final ObjectMapper objectMapper;
+
+    @PostMapping(value = "/ucp/mcp", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Object> handle(@RequestBody(required = false) String rawBody,
+            Authentication authentication, HttpServletRequest request) {
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(rawBody == null ? "" : rawBody);
+        } catch (Exception ex) {
+            return jsonResponse(errorNode(NullNode.getInstance(), -32700, "Parse error"));
+        }
+        if (root == null || root.isMissingNode() || root.isNull()) {
+            return jsonResponse(errorNode(NullNode.getInstance(), -32600, "Invalid Request"));
+        }
+        List<JsonNode> responses = new ArrayList<>();
+        boolean batch = root.isArray();
+        if (batch) {
+            if (root.isEmpty()) {
+                return jsonResponse(errorNode(NullNode.getInstance(), -32600, "Invalid Request"));
+            }
+            for (JsonNode message : root) {
+                JsonNode response = processMessage(message, authentication, request);
+                if (response != null) {
+                    responses.add(response);
+                }
+            }
+        } else {
+            JsonNode response = processMessage(root, authentication, request);
+            if (response != null) {
+                responses.add(response);
+            }
+        }
+        if (responses.isEmpty()) {
+            // JSON-RPC notifications (for example notifications/initialized) get 202 with no body.
+            return ResponseEntity.status(HttpStatus.ACCEPTED).build();
+        }
+        Object payload = batch ? responses : responses.get(0);
+        return jsonResponse(payload);
+    }
+
+    @GetMapping("/ucp/mcp")
+    public ResponseEntity<Object> rejectGet() {
+        // Server-initiated SSE streams are not offered; clients use request/response POST.
+        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
+                .header("Allow", "POST, DELETE").build();
+    }
+
+    @DeleteMapping("/ucp/mcp")
+    public ResponseEntity<Void> terminateSession() {
+        // Stateless server: there is no server-side session to terminate.
+        return ResponseEntity.noContent().build();
+    }
+
+    private JsonNode processMessage(JsonNode message, Authentication authentication, HttpServletRequest request) {
+        if (message == null || !message.isObject() || !message.has("jsonrpc")
+                || !message.get("jsonrpc").isTextual() || !"2.0".equals(message.get("jsonrpc").asText())) {
+            return errorNode(NullNode.getInstance(), -32600, "Invalid Request");
+        }
+        JsonNode id = message.get("id");
+        if (id != null && (id.isNull() || (!id.isTextual() && !id.isNumber()))) {
+            // JSON-RPC 2.0 forbids explicit null and non-string/number ids.
+            return errorNode(NullNode.getInstance(), -32600, "Invalid Request");
+        }
+        boolean notification = id == null;
+        JsonNode methodNode = message.get("method");
+        if (methodNode == null || !methodNode.isTextual()) {
+            return notification ? null : errorNode(id, -32600, "Invalid Request");
+        }
+        if (notification) {
+            // Notifications such as notifications/initialized never receive a response.
+            return null;
+        }
+        String method = methodNode.asText();
+        JsonNode params = message.has("params") && message.get("params").isObject()
+                ? message.get("params")
+                : objectMapper.createObjectNode();
+        try {
+            Object result = switch (method) {
+                case "initialize" -> initializeResult(params);
+                case "ping" -> Map.of();
+                case "tools/list" -> Map.of("tools", toolDefinitions());
+                case "tools/call" -> callTool(params, authentication, request);
+                case "resources/list" -> Map.of("resources", List.of());
+                case "resources/templates/list" -> Map.of("resourceTemplates", List.of());
+                case "prompts/list" -> Map.of("prompts", List.of());
+                case "logging/setLevel" -> Map.of();
+                default -> throw new JsonRpcException(-32601, "Method not found: " + method);
+            };
+            return resultNode(id, result);
+        } catch (JsonRpcException ex) {
+            return errorNode(id, ex.code, ex.getMessage());
+        } catch (RuntimeException ex) {
+            log.warn("MCP request {} failed: {}", method, ex.getMessage());
+            return errorNode(id, -32603, "Internal error");
+        }
+    }
+
+    private Map<String, Object> initializeResult(JsonNode params) {
+        String requestedVersion = params.path("protocolVersion").isTextual()
+                ? params.path("protocolVersion").asText()
+                : DEFAULT_PROTOCOL_VERSION;
+        String negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.contains(requestedVersion)
+                ? requestedVersion
+                : DEFAULT_PROTOCOL_VERSION;
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("protocolVersion", negotiatedVersion);
+        result.put("capabilities", Map.of("tools", Map.of("listChanged", false)));
+        result.put("serverInfo", Map.of("name", SERVER_NAME, "version", SERVER_VERSION));
+        result.put("instructions", INSTRUCTIONS);
+        return result;
+    }
+
+    private Map<String, Object> callTool(JsonNode params, Authentication authentication, HttpServletRequest request) {
+        JsonNode nameNode = params.get("name");
+        if (nameNode == null || !nameNode.isTextual() || nameNode.asText().isBlank()) {
+            throw new JsonRpcException(-32602, "Tool name is required");
+        }
+        String toolName = nameNode.asText();
+        if (!TOOL_NAMES.contains(toolName)) {
+            throw new JsonRpcException(-32602, "Unknown tool: " + toolName);
+        }
+        Map<String, Object> arguments = toArguments(params.get("arguments"));
+        try {
+            String userId = callerResolver.resolveUserId(authentication, request);
+            authorizeTool(toolName, userId, request);
+            Object result = executeTool(toolName, arguments, userId);
+            return successResult(result);
+        } catch (McpToolException ex) {
+            return toolError(ex.code, ex.getMessage(), null);
+        } catch (UcpProtocolException ex) {
+            return toolError(ex.getErrorCode(), ex.getMessage(), ex.getPath());
+        } catch (RuntimeException ex) {
+            log.warn("MCP tool {} failed: {}", toolName, ex.getMessage());
+            return toolError("internal_error", "Tool execution failed: " + ex.getClass().getSimpleName(), null);
+        }
+    }
+
+    private void authorizeTool(String toolName, String userId, HttpServletRequest request) {
+        if ("complete_checkout".equals(toolName) && userRoleQueryPort != null
+                && (userId == null || !userRoleQueryPort.hasRole(userId, "BUYER"))) {
+            throw new McpToolException("buyer_role_required", "Checkout completion requires a buyer account");
+        }
+        Object permissionsAttr = request.getAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS);
+        if (permissionsAttr instanceof Set<?> rawPermissions) {
+            Set<String> granted = new HashSet<>();
+            for (Object permission : rawPermissions) {
+                if (permission != null) {
+                    granted.add(String.valueOf(permission));
+                }
+            }
+            Set<String> required = UcpScopePolicy.requiredScopesForMcpTool(toolName);
+            if (!UcpScopePolicy.allows(granted, required)) {
+                throw new McpToolException("insufficient_scope",
+                        "Agent credential is missing a required scope: " + String.join(" ", required));
+            }
+        }
+    }
+
+    private Object executeTool(String toolName, Map<String, Object> arguments, String userId) {
+        return switch (toolName) {
+            case "search_catalog" -> catalogService.searchCatalog(
+                    convert(arguments, UcpCatalogSearchRequest.class));
+            case "lookup_catalog" -> catalogService.lookupCatalog(
+                    convert(arguments, UcpCatalogLookupRequest.class));
+            case "get_product" -> catalogService.getProduct(
+                    convert(arguments, UcpProductDetailRequest.class));
+            case "create_cart" -> cartService.createCart(
+                    convert(arguments, UcpCartRequest.class), userId);
+            case "get_cart" -> cartService.getCart(requiredText(arguments, "cart_id"), userId);
+            case "update_cart" -> cartService.updateCart(requiredText(arguments, "cart_id"),
+                    convert(arguments, UcpCartRequest.class), userId);
+            case "cancel_cart" -> cartService.cancelCart(requiredText(arguments, "cart_id"), userId);
+            case "create_checkout" -> checkoutService.createCheckout(
+                    convert(arguments, UcpCheckoutRequest.class), userId);
+            case "get_checkout" -> checkoutService.getCheckout(
+                    requiredText(arguments, "checkout_id"), userId);
+            case "update_checkout" -> checkoutService.updateCheckout(
+                    requiredText(arguments, "checkout_id"),
+                    convert(arguments, UcpCheckoutRequest.class), userId);
+            case "complete_checkout" -> checkoutService.completeCheckout(
+                    requiredText(arguments, "checkout_id"),
+                    convert(arguments, UcpCheckoutRequest.class), userId);
+            case "cancel_checkout" -> checkoutService.cancelCheckout(
+                    requiredText(arguments, "checkout_id"), userId);
+            case "get_order" -> orderService.getOrder(requiredText(arguments, "order_id"), userId);
+            default -> throw new McpToolException("unknown_tool", "Unknown tool: " + toolName);
+        };
+    }
+
+    private Map<String, Object> successResult(Object result) {
+        JsonNode payload = objectMapper.valueToTree(result);
+        String text;
+        try {
+            text = objectMapper.writeValueAsString(payload);
+        } catch (Exception ex) {
+            text = String.valueOf(payload);
+        }
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("content", List.of(Map.of("type", "text", "text", text)));
+        if (payload != null && payload.isObject()) {
+            response.put("structuredContent", payload);
+        }
+        response.put("isError", false);
+        return response;
+    }
+
+    private Map<String, Object> toolError(String code, String message, String path) {
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("code", code == null || code.isBlank() ? "error" : code);
+        error.put("message", message == null ? "Tool execution failed" : message);
+        if (path != null && !path.isBlank()) {
+            error.put("path", path);
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("error", error);
+        String text;
+        try {
+            text = objectMapper.writeValueAsString(payload);
+        } catch (Exception ex) {
+            text = "{\"error\":{\"code\":\"" + error.get("code") + "\"}}";
+        }
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("content", List.of(Map.of("type", "text", "text", text)));
+        response.put("structuredContent", payload);
+        response.put("isError", true);
+        return response;
+    }
+
+    private Map<String, Object> toArguments(JsonNode argumentsNode) {
+        if (argumentsNode == null || argumentsNode.isNull()) {
+            return new LinkedHashMap<>();
+        }
+        if (!argumentsNode.isObject()) {
+            throw new JsonRpcException(-32602, "Tool arguments must be an object");
+        }
+        return objectMapper.convertValue(argumentsNode,
+                new com.fasterxml.jackson.core.type.TypeReference<LinkedHashMap<String, Object>>() {
+                });
+    }
+
+    private <T> T convert(Map<String, Object> arguments, Class<T> type) {
+        try {
+            return objectMapper.convertValue(arguments, type);
+        } catch (IllegalArgumentException ex) {
+            throw new McpToolException("invalid_request", "Invalid arguments: " + ex.getMessage());
+        }
+    }
+
+    private static String requiredText(Map<String, Object> arguments, String key) {
+        Object value = arguments.get(key);
+        if (!(value instanceof String text) || text.isBlank()) {
+            throw new McpToolException("invalid_request", "Missing required argument: " + key);
+        }
+        return text;
+    }
+
+    private ResponseEntity<Object> jsonResponse(Object body) {
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(body);
+    }
+
+    private ObjectNode resultNode(JsonNode id, Object result) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("jsonrpc", "2.0");
+        node.set("id", id == null ? NullNode.getInstance() : id);
+        node.set("result", objectMapper.valueToTree(result));
+        return node;
+    }
+
+    private ObjectNode errorNode(JsonNode id, int code, String message) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("jsonrpc", "2.0");
+        node.set("id", id == null ? NullNode.getInstance() : id);
+        ObjectNode error = node.putObject("error");
+        error.put("code", code);
+        error.put("message", message == null ? "Error" : message);
+        return node;
+    }
+
+    private static final Set<String> TOOL_NAMES = Set.of(
+            "search_catalog", "lookup_catalog", "get_product",
+            "create_cart", "get_cart", "update_cart", "cancel_cart",
+            "create_checkout", "get_checkout", "update_checkout", "complete_checkout", "cancel_checkout",
+            "get_order");
+
+    private static final class JsonRpcException extends RuntimeException {
+        private final int code;
+
+        private JsonRpcException(int code, String message) {
+            super(message);
+            this.code = code;
+        }
+    }
+
+    private static final class McpToolException extends RuntimeException {
+        private final String code;
+
+        private McpToolException(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+    }
+
+    private static Map<String, Object> tool(String name, String description, Map<String, Object> inputSchema) {
+        Map<String, Object> tool = new LinkedHashMap<>();
+        tool.put("name", name);
+        tool.put("description", description);
+        tool.put("inputSchema", inputSchema);
+        return tool;
+    }
+
+    private static Map<String, Object> schema(Map<String, Object> properties, List<String> required) {
+        Map<String, Object> schema = new LinkedHashMap<>();
+        schema.put("type", "object");
+        schema.put("properties", properties);
+        if (required != null && !required.isEmpty()) {
+            schema.put("required", required);
+        }
+        return schema;
+    }
+
+    private static Map<String, Object> stringProp(String description) {
+        return prop("string", description);
+    }
+
+    private static Map<String, Object> prop(String type, String description) {
+        Map<String, Object> property = new LinkedHashMap<>();
+        property.put("type", type);
+        property.put("description", description);
+        return property;
+    }
+
+    private static Map<String, Object> arrayProp(String itemType, String description) {
+        Map<String, Object> property = prop("array", description);
+        property.put("items", Map.of("type", itemType));
+        return property;
+    }
+
+    private static Map<String, Object> lineItemsSchema() {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("type", "object");
+        item.put("properties", Map.of(
+                "item", Map.of("type", "object",
+                        "properties", Map.of("id", stringProp("Product variant SKU id from catalog search")),
+                        "required", List.of("id")),
+                "quantity", Map.of("type", "integer", "minimum", 1,
+                        "description", "Quantity (>= 1)")));
+        item.put("required", List.of("item", "quantity"));
+        Map<String, Object> property = prop("array", "Line items: [{item:{id:<sku>}, quantity:<int>}]");
+        property.put("items", item);
+        return property;
+    }
+
+    private static Map<String, Object> buyerSchema() {
+        Map<String, Object> buyer = new LinkedHashMap<>();
+        buyer.put("type", "object");
+        buyer.put("description", "Buyer info: first_name, last_name, email, phone_number");
+        buyer.put("properties", Map.of(
+                "first_name", stringProp("Given name"),
+                "last_name", stringProp("Family name"),
+                "email", stringProp("Email address"),
+                "phone_number", stringProp("Phone number")));
+        return buyer;
+    }
+
+    private static Map<String, Object> discountsSchema() {
+        Map<String, Object> discounts = new LinkedHashMap<>();
+        discounts.put("type", "object");
+        discounts.put("description", "Discount codes: {codes:[...]} (up to 3: platform, shop, shipping)");
+        discounts.put("properties", Map.of("codes", arrayProp("string", "Voucher codes")));
+        return discounts;
+    }
+
+    private static Map<String, Object> paymentSchema() {
+        Map<String, Object> instrument = new LinkedHashMap<>();
+        instrument.put("type", "object");
+        instrument.put("properties", Map.of(
+                "id", stringProp("Instrument id, e.g. instr_vnpay_1"),
+                "handler_id", stringProp("Payment handler id: vnpay | stripe_tokenizer | cod"),
+                "type", stringProp("Instrument type: bank (vnpay) | card (stripe_tokenizer) | cash (cod)"),
+                "selected", Map.of("type", "boolean", "description", "Select this instrument"),
+                "credential", Map.of("type", "object",
+                        "description", "Stripe only: {type:'stripe_payment_method', token:'pm_...'}. Omit for vnpay/cod.")));
+        instrument.put("required", List.of("id", "handler_id", "type"));
+        Map<String, Object> payment = new LinkedHashMap<>();
+        payment.put("type", "object");
+        payment.put("description", "Payment configuration: {instruments:[...]}");
+        payment.put("properties", Map.of(
+                "instruments", Map.of("type", "array", "items", instrument,
+                        "description", "Payment instruments; mark the chosen one selected=true")));
+        payment.put("required", List.of("instruments"));
+        return payment;
+    }
+
+    private static List<Map<String, Object>> toolDefinitions() {
+        Map<String, Object> fulfillment = new LinkedHashMap<>();
+        fulfillment.put("type", "object");
+        fulfillment.put("description",
+                "Fulfillment: {methods:[{type:'shipping', selected_destination_id:'dest-1',"
+                        + " destinations:[{id:'dest-1', type:'shipping_address', first_name, last_name,"
+                        + " phone_number, street_address, address_locality, address_region,"
+                        + " address_country:'VN', postal_code}]}]}. For Vietnam, address_region/address_locality"
+                        + " must resolve (e.g. 'Ha Noi' / 'Phuc Xa').");
+        Map<String, Object> context = new LinkedHashMap<>();
+        context.put("type", "object");
+        context.put("description", "Optional context; may include public https webhook_url for order events");
+        context.put("properties", Map.of("webhook_url", stringProp("Public https webhook URL")));
+
+        List<Map<String, Object>> tools = new ArrayList<>();
+        tools.add(tool("search_catalog",
+                "Search Aionn product catalog. Returns products with variants (sku, price in VND, availability)."
+                        + " Use this first to find the SKU to buy.",
+                schema(Map.of(
+                        "query", stringProp("Search keywords, e.g. 'Son đỏ Pure Edition'. Empty returns featured products."),
+                        "filters", prop("object", "Optional filters: categories (string[]), price {min, max} in VND"),
+                        "pagination", prop("object", "Optional pagination: {limit: 1-50, cursor: string}")),
+                        List.of())));
+        tools.add(tool("lookup_catalog",
+                "Look up products/variants by product or SKU ids.",
+                schema(Map.of("ids", arrayProp("string", "Product or variant SKU ids")), List.of("ids"))));
+        tools.add(tool("get_product",
+                "Get full detail for one product by id.",
+                schema(Map.of(
+                        "id", stringProp("Product id"),
+                        "selected", arrayProp("object", "Selected options [{name, label}]"),
+                        "preferences", arrayProp("string", "Optional preferences")),
+                        List.of("id"))));
+        tools.add(tool("create_cart",
+                "Create a cart for the authenticated buyer with line items. Returns cart id, totals and discounts.",
+                schema(Map.of(
+                        "line_items", lineItemsSchema(),
+                        "buyer", buyerSchema(),
+                        "discounts", discountsSchema()),
+                        List.of("line_items"))));
+        tools.add(tool("get_cart",
+                "Get a cart by id.",
+                schema(Map.of("cart_id", stringProp("Cart id (cart_...)")), List.of("cart_id"))));
+        tools.add(tool("update_cart",
+                "Replace cart line items (and optionally buyer/discounts).",
+                schema(Map.of(
+                        "cart_id", stringProp("Cart id (cart_...)"),
+                        "line_items", lineItemsSchema(),
+                        "buyer", buyerSchema(),
+                        "discounts", discountsSchema()),
+                        List.of("cart_id", "line_items"))));
+        tools.add(tool("cancel_cart",
+                "Clear/abandon a cart.",
+                schema(Map.of("cart_id", stringProp("Cart id (cart_...)")), List.of("cart_id"))));
+        tools.add(tool("create_checkout",
+                "Create a checkout session from cart_id or explicit line_items. Include buyer, fulfillment"
+                        + " shipping destination, optional discounts and context.",
+                schema(Map.of(
+                        "cart_id", stringProp("Cart id from create_cart (or provide line_items instead)"),
+                        "line_items", lineItemsSchema(),
+                        "buyer", buyerSchema(),
+                        "context", context,
+                        "fulfillment", fulfillment,
+                        "discounts", discountsSchema(),
+                        "payment", paymentSchema()),
+                        List.of())));
+        tools.add(tool("get_checkout",
+                "Get checkout session state. For VNPay/3DS complete_in_progress, call this repeatedly to poll;"
+                        + " when status becomes completed it contains order.id, and canceled means payment failed.",
+                schema(Map.of("checkout_id", stringProp("Checkout id (chk_...)")), List.of("checkout_id"))));
+        tools.add(tool("update_checkout",
+                "Update checkout session; line_items is required and replaces the current items.",
+                schema(Map.of(
+                        "checkout_id", stringProp("Checkout id (chk_...)"),
+                        "line_items", lineItemsSchema(),
+                        "buyer", buyerSchema(),
+                        "context", context,
+                        "fulfillment", fulfillment,
+                        "discounts", discountsSchema(),
+                        "payment", paymentSchema()),
+                        List.of("checkout_id", "line_items"))));
+        tools.add(tool("complete_checkout",
+                "Place the order and pay with the selected instrument. Payment handlers:"
+                        + " vnpay {handler_id:'vnpay', type:'bank'} returns status complete_in_progress with"
+                        + " continue_url (print it for the user to pay in a browser, then poll get_checkout);"
+                        + " stripe_tokenizer {handler_id:'stripe_tokenizer', type:'card', credential:"
+                        + "{type:'stripe_payment_method', token:'pm_card_visa'}} pays immediately in test mode;"
+                        + " cod {handler_id:'cod', type:'cash'} completes immediately."
+                        + " Returns HTTP-like protocol error code payment_failed when payment is declined/fails.",
+                schema(Map.of(
+                        "checkout_id", stringProp("Checkout id (chk_...)"),
+                        "payment", paymentSchema()),
+                        List.of("checkout_id", "payment"))));
+        tools.add(tool("cancel_checkout",
+                "Cancel an incomplete checkout session.",
+                schema(Map.of("checkout_id", stringProp("Checkout id (chk_...)")), List.of("checkout_id"))));
+        tools.add(tool("get_order",
+                "Get an order snapshot by order id (includes permalink_url https://tuantranpro.id.vn/orders/<id>).",
+                schema(Map.of("order_id", stringProp("Order id")), List.of("order_id"))));
+        return tools;
+    }
+}

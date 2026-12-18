@@ -1,0 +1,251 @@
+package com.aionn.ucp.adapter.rest.controller;
+
+import com.aionn.ucp.adapter.rest.dto.cart.UcpResponseMetadata;
+import com.aionn.ucp.adapter.rest.dto.cart.response.UcpCartResponse;
+import com.aionn.ucp.adapter.rest.dto.catalog.response.UcpCatalogSearchResponse;
+import com.aionn.ucp.adapter.rest.filter.UcpAgentAuthenticationFilter;
+import com.aionn.ucp.adapter.rest.support.UcpCallerResolver;
+import com.aionn.ucp.application.cart.UcpCartApplicationService;
+import com.aionn.ucp.application.catalog.UcpCatalogApplicationService;
+import com.aionn.ucp.application.checkout.UcpCheckoutApplicationService;
+import com.aionn.ucp.application.order.UcpOrderApplicationService;
+import com.aionn.ucp.application.port.out.commerce.UserRoleQueryPort;
+import com.aionn.ucp.domain.exception.UcpProtocolException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+
+import java.util.List;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class UcpMcpControllerTest {
+
+    @Mock
+    private UcpCatalogApplicationService catalogService;
+    @Mock
+    private UcpCartApplicationService cartService;
+    @Mock
+    private UcpCheckoutApplicationService checkoutService;
+    @Mock
+    private UcpOrderApplicationService orderService;
+    @Mock
+    private UcpCallerResolver callerResolver;
+    @Mock
+    private UserRoleQueryPort userRoleQueryPort;
+
+    private final ObjectMapper mapper = new ObjectMapper();
+    private UcpMcpController controller;
+    private Authentication authentication;
+    private MockHttpServletRequest request;
+
+    @BeforeEach
+    void setUp() {
+        controller = new UcpMcpController(catalogService, cartService, checkoutService, orderService,
+                callerResolver, userRoleQueryPort, mapper);
+        authentication = new UsernamePasswordAuthenticationToken("user-1", null, List.of());
+        request = new MockHttpServletRequest();
+        org.mockito.Mockito.lenient().when(callerResolver.resolveUserId(any(), any(HttpServletRequest.class)))
+                .thenReturn("user-1");
+    }
+
+    private JsonNode post(String body) throws Exception {
+        ResponseEntity<Object> response = controller.handle(body, authentication, request);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        Object responseBody = response.getBody();
+        if (responseBody instanceof JsonNode node) {
+            return node;
+        }
+        return mapper.readTree(mapper.writeValueAsString(responseBody));
+    }
+
+    private JsonNode callTool(String name, String argumentsJson) throws Exception {
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\""
+                + name + "\",\"arguments\":" + argumentsJson + "}}";
+        JsonNode response = post(body);
+        return response.path("result");
+    }
+
+    @Test
+    void initializeReturnsServerCapabilitiesAndInstructions() throws Exception {
+        JsonNode response = post("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+                + "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}");
+
+        assertThat(response.path("jsonrpc").asText()).isEqualTo("2.0");
+        assertThat(response.path("id").asInt()).isEqualTo(1);
+        assertThat(response.at("/result/protocolVersion").asText()).isEqualTo("2025-03-26");
+        assertThat(response.at("/result/capabilities/tools/listChanged").asBoolean()).isFalse();
+        assertThat(response.at("/result/serverInfo/name").asText()).isEqualTo("aionn-ucp");
+        assertThat(response.at("/result/instructions").asText()).contains("vnpay").contains("stripe_tokenizer")
+                .doesNotContain("trananhtuan2005dh@gmail.com").doesNotContain("0968068337");
+    }
+
+    @Test
+    void initializedNotificationReturnsAcceptedWithoutBody() {
+        ResponseEntity<Object> response = controller.handle(
+                "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", authentication, request);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(response.getBody()).isNull();
+    }
+
+    @Test
+    void toolsListExposesShoppingToolsWithObjectSchemas() throws Exception {
+        JsonNode response = post("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
+        JsonNode tools = response.at("/result/tools");
+
+        assertThat(tools.isArray()).isTrue();
+        assertThat(tools).hasSize(13);
+        assertThat(tools.findValuesAsText("name")).contains(
+                "search_catalog", "lookup_catalog", "get_product",
+                "create_cart", "get_cart", "update_cart", "cancel_cart",
+                "create_checkout", "get_checkout", "update_checkout", "complete_checkout", "cancel_checkout",
+                "get_order");
+        for (JsonNode tool : tools) {
+            assertThat(tool.at("/inputSchema/type").asText()).isEqualTo("object");
+            assertThat(tool.path("description").asText()).isNotBlank();
+        }
+    }
+
+    @Test
+    void searchCatalogToolDelegatesToCatalogService() throws Exception {
+        UcpCatalogSearchResponse response = new UcpCatalogSearchResponse(
+                UcpResponseMetadata.success("2026-08-25"), List.of(), null, null, null, null);
+        when(catalogService.searchCatalog(any())).thenReturn(response);
+
+        JsonNode result = callTool("search_catalog", "{\"query\":\"Son Ä‘á»\"}");
+
+        assertThat(result.path("isError").asBoolean()).isFalse();
+        assertThat(result.at("/content/0/type").asText()).isEqualTo("text");
+        assertThat(result.at("/content/0/text").asText()).contains("products");
+        assertThat(result.at("/structuredContent/products").isArray()).isTrue();
+        verify(catalogService).searchCatalog(any());
+    }
+
+    @Test
+    void createCartRequiresWriteScopeForAgentKeys() throws Exception {
+        request.setAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS, Set.of("scope:basic"));
+        JsonNode denied = callTool("create_cart",
+                "{\"line_items\":[{\"item\":{\"id\":\"sku-1\"},\"quantity\":1}]}");
+
+        assertThat(denied.path("isError").asBoolean()).isTrue();
+        assertThat(denied.at("/content/0/text").asText()).contains("insufficient_scope");
+        verify(cartService, never()).createCart(any(), anyString());
+
+        request.setAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS, Set.of("WRITE_CART"));
+        UcpCartResponse cart = new UcpCartResponse(UcpResponseMetadata.success("2026-08-25"),
+                "cart-1", "VND", List.of(), List.of(), null, null);
+        when(cartService.createCart(any(), eq("user-1"))).thenReturn(cart);
+
+        JsonNode allowed = callTool("create_cart",
+                "{\"line_items\":[{\"item\":{\"id\":\"sku-1\"},\"quantity\":1}]}");
+
+        assertThat(allowed.path("isError").asBoolean()).isFalse();
+        assertThat(allowed.at("/structuredContent/id").asText()).isEqualTo("cart-1");
+        verify(cartService).createCart(any(), eq("user-1"));
+    }
+
+    @Test
+    void completeCheckoutRequiresBuyerRoleAndCompleteScope() throws Exception {
+        String args = "{\"checkout_id\":\"chk_1\",\"payment\":{\"instruments\":[{\"id\":\"instr_vnpay_1\","
+                + "\"handler_id\":\"vnpay\",\"type\":\"bank\",\"selected\":true}]}}";
+
+        when(userRoleQueryPort.hasRole("user-1", "BUYER")).thenReturn(false);
+        JsonNode notBuyer = callTool("complete_checkout", args);
+        assertThat(notBuyer.path("isError").asBoolean()).isTrue();
+        assertThat(notBuyer.at("/content/0/text").asText()).contains("buyer_role_required");
+        verify(checkoutService, never()).completeCheckout(anyString(), any(), anyString());
+
+        when(userRoleQueryPort.hasRole("user-1", "BUYER")).thenReturn(true);
+        request.setAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS, Set.of("scope:basic"));
+        JsonNode missingScope = callTool("complete_checkout", args);
+        assertThat(missingScope.path("isError").asBoolean()).isTrue();
+        assertThat(missingScope.at("/content/0/text").asText()).contains("insufficient_scope");
+        verify(checkoutService, never()).completeCheckout(anyString(), any(), anyString());
+
+        request.setAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS, Set.of("PLACE_ORDERS"));
+        when(checkoutService.completeCheckout(eq("chk_1"), any(), eq("user-1"))).thenReturn(null);
+        JsonNode executed = callTool("complete_checkout", args);
+        assertThat(executed.path("isError").asBoolean()).isFalse();
+        verify(checkoutService).completeCheckout(eq("chk_1"), any(), eq("user-1"));
+    }
+
+    @Test
+    void protocolErrorsAreReturnedAsToolErrors() throws Exception {
+        when(checkoutService.getCheckout("chk_missing", "user-1")).thenThrow(new UcpProtocolException(
+                404, "checkout_not_found", "Checkout session not found: chk_missing", "error", "$.id"));
+
+        JsonNode result = callTool("get_checkout", "{\"checkout_id\":\"chk_missing\"}");
+
+        assertThat(result.path("isError").asBoolean()).isTrue();
+        assertThat(result.at("/content/0/text").asText()).contains("checkout_not_found");
+        assertThat(result.at("/structuredContent/error/code").asText()).isEqualTo("checkout_not_found");
+        assertThat(result.at("/structuredContent/error/message").asText()).contains("chk_missing");
+    }
+
+    @Test
+    void missingArgumentsAndUnknownToolsAreRejected() throws Exception {
+        JsonNode missingArg = callTool("get_cart", "{}");
+        assertThat(missingArg.path("isError").asBoolean()).isTrue();
+        assertThat(missingArg.at("/content/0/text").asText()).contains("cart_id");
+
+        JsonNode unknown = post("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":"
+                + "{\"name\":\"does_not_exist\",\"arguments\":{}}}");
+        assertThat(unknown.at("/error/code").asInt()).isEqualTo(-32602);
+        assertThat(unknown.at("/error/message").asText()).contains("Unknown tool");
+    }
+
+    @Test
+    void malformedJsonAndUnknownMethodReturnJsonRpcErrors() throws Exception {
+        JsonNode parseError = post("{not-json");
+        assertThat(parseError.at("/error/code").asInt()).isEqualTo(-32700);
+
+        JsonNode methodNotFound = post("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"unknown/method\"}");
+        assertThat(methodNotFound.at("/error/code").asInt()).isEqualTo(-32601);
+    }
+
+    @Test
+    void validatesJsonRpcEnvelopeVersionAndIdTypes() throws Exception {
+        JsonNode wrongVersion = post("{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"ping\"}");
+        assertThat(wrongVersion.at("/error/code").asInt()).isEqualTo(-32600);
+
+        JsonNode nullId = post("{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}");
+        assertThat(nullId.at("/error/code").asInt()).isEqualTo(-32600);
+
+        JsonNode booleanId = post("{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"tools/list\"}");
+        assertThat(booleanId.at("/error/code").asInt()).isEqualTo(-32600);
+    }
+
+    @Test
+    void initializeFallsBackToDefaultProtocolVersionWhenClientVersionIsUnsupported() throws Exception {
+        JsonNode response = post("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"initialize\",\"params\":"
+                + "{\"protocolVersion\":\"1999-01-01\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}");
+
+        assertThat(response.at("/result/protocolVersion").asText()).isEqualTo("2025-06-18");
+    }
+
+    @Test
+    void getCallIsRejectedBecauseServerDoesNotOfferSseStream() {
+        ResponseEntity<Object> response = controller.rejectGet();
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+    }
+}
