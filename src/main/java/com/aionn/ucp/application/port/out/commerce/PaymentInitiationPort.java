@@ -5,6 +5,9 @@ public interface PaymentInitiationPort {
     Result initiateStripePayment(String orderId, String userId, String paymentToken, String returnUrl,
             String idempotencyKey);
 
+    // Starts a VNPay hosted-page payment; the result carries the signed payment URL in redirectUrl.
+    Result initiateVnpayPayment(String orderId, String userId, String returnUrl, String idempotencyKey);
+
     Result syncPayment(String paymentId, String userId);
 
     void cancelPendingForOrder(String orderId, String reasonCode, String reason);

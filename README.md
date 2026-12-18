@@ -4,10 +4,10 @@ Standalone Universal Commerce Protocol adapter for the Aionn commerce platform.
 
 The adapter owns UCP protocol models, discovery, schema validation, checkout sessions,
 identity links and webhook delivery. It advertises the Stripe tokenized-card
-(`vn.id.tuantranpro.api.stripe_tokenizer`) and Cash on Delivery
-(`vn.id.tuantranpro.api.cod`) payment handlers plus the Discount and Payment
-Authentication extensions, and talks to the commerce backend only through the
-internal `/internal/ucp/**` API (including token payment initiation) without
+(`vn.id.tuantranpro.api.stripe_tokenizer`), VNPay hosted-page (`vn.id.tuantranpro.api.vnpay`)
+and Cash on Delivery (`vn.id.tuantranpro.api.cod`) payment handlers plus the Discount
+and Payment Authentication extensions, and talks to the commerce backend only through the
+internal `/internal/ucp/**` API (including token and redirect payment initiation) without
 accessing the commerce database.
 
 ## Architecture

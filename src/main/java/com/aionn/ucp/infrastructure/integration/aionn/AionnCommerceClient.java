@@ -138,6 +138,15 @@ public class AionnCommerceClient {
                 .body(PaymentInitiationPort.Result.class);
     }
 
+    public PaymentInitiationPort.Result initiateVnpayPayment(String orderId, String userId, String returnUrl,
+            String idempotencyKey) {
+        return commerceRestClient.post()
+                .uri("/internal/ucp/payments/initiate-redirect")
+                .body(new RedirectPaymentRequest(orderId, userId, "VNPAY", idempotencyKey, returnUrl))
+                .retrieve()
+                .body(PaymentInitiationPort.Result.class);
+    }
+
     public PaymentInitiationPort.Result syncPayment(String paymentId, String userId) {
         return commerceRestClient.post()
                 .uri(uri -> uri.path("/internal/ucp/payments/{paymentId}/sync")
@@ -235,6 +244,10 @@ public class AionnCommerceClient {
     }
 
     public record PaymentInitiateRequest(String orderId, String userId, String paymentToken, String gateway,
+            String idempotencyKey, String returnUrl) {
+    }
+
+    public record RedirectPaymentRequest(String orderId, String userId, String gateway,
             String idempotencyKey, String returnUrl) {
     }
 

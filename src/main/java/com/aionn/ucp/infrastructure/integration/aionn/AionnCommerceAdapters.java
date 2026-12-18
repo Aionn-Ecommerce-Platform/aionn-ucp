@@ -111,6 +111,12 @@ public class AionnCommerceAdapters {
             }
 
             @Override
+            public Result initiateVnpayPayment(String orderId, String userId, String returnUrl,
+                    String idempotencyKey) {
+                return client.initiateVnpayPayment(orderId, userId, returnUrl, idempotencyKey);
+            }
+
+            @Override
             public Result syncPayment(String paymentId, String userId) {
                 return client.syncPayment(paymentId, userId);
             }

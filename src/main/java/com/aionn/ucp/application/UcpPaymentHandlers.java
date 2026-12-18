@@ -10,6 +10,10 @@ public final class UcpPaymentHandlers {
     public static final String STRIPE_HANDLER_ID = "stripe_tokenizer";
     public static final String STRIPE_SPEC_URL = "https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.md";
     public static final String STRIPE_SCHEMA_URL = "https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json";
+    public static final String VNPAY_HANDLER_KEY = "vn.id.tuantranpro.api.vnpay";
+    public static final String VNPAY_HANDLER_ID = "vnpay";
+    public static final String VNPAY_SPEC_URL = "https://api.tuantranpro.id.vn/ucp/schemas/vnpay.md";
+    public static final String VNPAY_SCHEMA_URL = "https://api.tuantranpro.id.vn/ucp/schemas/vnpay.json";
     public static final String COD_HANDLER_KEY = "vn.id.tuantranpro.api.cod";
     public static final String COD_HANDLER_ID = "cod";
     public static final String COD_SPEC_URL = "https://api.tuantranpro.id.vn/ucp/schemas/cod.md";
@@ -20,6 +24,10 @@ public final class UcpPaymentHandlers {
 
     public static boolean isStripeHandler(String handlerId) {
         return STRIPE_HANDLER_ID.equals(handlerId) || STRIPE_HANDLER_KEY.equals(handlerId);
+    }
+
+    public static boolean isVnpayHandler(String handlerId) {
+        return VNPAY_HANDLER_ID.equals(handlerId) || VNPAY_HANDLER_KEY.equals(handlerId);
     }
 
     public static boolean isCodHandler(String handlerId) {
@@ -49,8 +57,24 @@ public final class UcpPaymentHandlers {
     public static Map<String, List<Map<String, Object>>> registry(String version, String environment) {
         Map<String, List<Map<String, Object>>> handlers = new LinkedHashMap<>();
         handlers.put(STRIPE_HANDLER_KEY, List.of(stripeHandler(version, environment)));
+        handlers.put(VNPAY_HANDLER_KEY, List.of(vnpayHandler(version)));
         handlers.put(COD_HANDLER_KEY, List.of(codHandler(version)));
         return handlers;
+    }
+
+    public static Map<String, Object> vnpayHandler(String version) {
+        Map<String, Object> handler = new LinkedHashMap<>();
+        handler.put("id", VNPAY_HANDLER_ID);
+        handler.put("version", version);
+        handler.put("spec", VNPAY_SPEC_URL);
+        handler.put("schema", VNPAY_SCHEMA_URL);
+        handler.put("available_instruments", List.of(Map.of("type", "bank")));
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("provider", "vnpay");
+        config.put("credential_type", "vnpay_redirect");
+        config.put("handler_id", VNPAY_HANDLER_ID);
+        handler.put("config", config);
+        return handler;
     }
 
     public static Map<String, Object> codHandler(String version) {
