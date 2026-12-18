@@ -55,6 +55,12 @@ public class UcpMcpController {
             "ask the user if any required receiver detail is missing. Vietnamese addresses need a ward and",
             "province that resolve in the address database (for example address_locality 'Phuc Xa',",
             "address_region 'Ha Noi', address_country 'VN').",
+            "When presenting catalog results to the user: show product title, variant option labels, current price",
+            "(format VND like 1.982.000đ) and availability; when a variant has list_price (or the product has",
+            "list_price_range), show it as the original price before discount and present price as the sale price.",
+            "Do not print internal SKU/variant ids in user-facing lists; use them only as item.id arguments to",
+            "create_cart, unless the user explicitly asks for the SKU. Use get_product when the user asks for",
+            "product details/description.",
             "Payment handlers: vnpay (handler_id 'vnpay', type 'bank', no credential) -> complete_checkout",
             "returns status 'complete_in_progress' with continue_url; show continue_url to the user to pay in",
             "a browser, wait for confirmation, then poll get_checkout until 'completed' or 'canceled'.",
@@ -493,8 +499,11 @@ public class UcpMcpController {
 
         List<Map<String, Object>> tools = new ArrayList<>();
         tools.add(tool("search_catalog",
-                "Search Aionn product catalog. Returns products with variants (sku, price in VND, availability)."
-                        + " Use this first to find the SKU to buy.",
+                "Search Aionn product catalog. Returns products with variants: option labels, current price in VND,"
+                        + " optional list_price/list_price_range (original price before discount) and availability."
+                        + " Present to the user: product title, variant options, sale price and original price if"
+                        + " discounted, availability. Do NOT show internal SKU ids to the user; use them only as"
+                        + " item.id when buying. Use get_product for full product details or lookup_catalog for ids.",
                 schema(Map.of(
                         "query", stringProp("Search keywords, e.g. 'Son đỏ Pure Edition'. Empty returns featured products."),
                         "filters", prop("object", "Optional filters: categories (string[]), price {min, max} in VND"),
@@ -504,7 +513,9 @@ public class UcpMcpController {
                 "Look up products/variants by product or SKU ids.",
                 schema(Map.of("ids", arrayProp("string", "Product or variant SKU ids")), List.of("ids"))));
         tools.add(tool("get_product",
-                "Get full detail for one product by id.",
+                "Get full detail for one product by product id or variant SKU id: description, options, variants with"
+                        + " current price and list_price (original price if discounted), media and availability."
+                        + " Present details without printing internal SKU ids unless the user asks.",
                 schema(Map.of(
                         "id", stringProp("Product id"),
                         "selected", arrayProp("object", "Selected options [{name, label}]"),
