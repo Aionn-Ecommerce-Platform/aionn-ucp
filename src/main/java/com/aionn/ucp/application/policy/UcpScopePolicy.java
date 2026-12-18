@@ -26,8 +26,27 @@ public final class UcpScopePolicy {
     private static final Set<String> BASIC_SCOPES = Set.of(CART_READ, CHECKOUT_READ, ORDER_READ);
     private static final Set<String> CATALOG_SCOPES = Set.of();
     private static final Set<String> UNKNOWN_PROTECTED_SCOPES = Set.of(FULL_ACCESS);
+    private static final Set<String> MCP_ENDPOINT_SCOPES = Set.of();
 
     private UcpScopePolicy() {
+    }
+
+    // Maps an MCP tool call to the same scopes the equivalent REST endpoint requires.
+    public static Set<String> requiredScopesForMcpTool(String toolName) {
+        if (toolName == null) {
+            return UNKNOWN_PROTECTED_SCOPES;
+        }
+        return switch (toolName) {
+            case "search_catalog", "lookup_catalog", "get_product" -> CATALOG_SCOPES;
+            case "get_cart" -> Set.of(CART_READ, "READ_CART");
+            case "create_cart", "update_cart", "cancel_cart",
+                    "create_checkout", "update_checkout", "cancel_checkout" ->
+                Set.of(CART_WRITE, "WRITE_CART");
+            case "get_checkout" -> Set.of(CHECKOUT_READ, "READ_CART");
+            case "complete_checkout" -> Set.of(CHECKOUT_COMPLETE, "PLACE_ORDERS");
+            case "get_order" -> Set.of(ORDER_READ, "READ_ORDERS");
+            default -> UNKNOWN_PROTECTED_SCOPES;
+        };
     }
 
     public static Set<String> requiredScopes(String method, String path) {
@@ -37,6 +56,10 @@ public final class UcpScopePolicy {
         String normalized = path.toLowerCase();
         if (normalized.startsWith("/ucp/v1/catalog") || normalized.startsWith("/ucp/catalog")) {
             return CATALOG_SCOPES;
+        }
+        // The MCP endpoint authenticates the credential here; each tool call enforces its own scope.
+        if (normalized.equals("/ucp/mcp") || normalized.startsWith("/ucp/mcp/")) {
+            return MCP_ENDPOINT_SCOPES;
         }
         if (normalized.startsWith("/ucp/v1/carts") || normalized.startsWith("/ucp/carts")) {
             return isWrite(method, normalized) ? Set.of(CART_WRITE, "WRITE_CART")

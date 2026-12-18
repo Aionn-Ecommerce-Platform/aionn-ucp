@@ -103,6 +103,7 @@ sequenceDiagram
   3. Advertises the six implemented core capabilities (`cart`, `checkout`, `catalog.lookup`, `catalog.search`, `identity_linking`, `order`) when enabled via matching `aionn.ucp.capabilities.*` flags; when checkout is enabled it also advertises the Discount extension (`dev.ucp.shopping.discount`) and the Payment Authentication extension (`dev.ucp.common.payment.authentication`); remaining optional extensions are not advertised.
   4. Requires a nonblank `UCP_REST_ENDPOINT`; if it is blank, discovery returns no services, capabilities, or payment handlers even when the flags are enabled.
   5. Publishes the Stripe tokenized-card payment handler (`vn.id.tuantranpro.api.stripe_tokenizer`, `UCP_PAYMENT_HANDLER_ENVIRONMENT` controls the advertised `test`/`live` environment label), the VNPay hosted-page handler (`vn.id.tuantranpro.api.vnpay`) and the Cash on Delivery handler (`vn.id.tuantranpro.api.cod`), each with its config, spec and schema URLs.
+  6. Advertises both transports for `dev.ucp.shopping`: REST (`<UCP_REST_ENDPOINT>`) and Streamable HTTP MCP (`<endpoint base>/mcp`, derived from `UCP_REST_ENDPOINT` by replacing a trailing `/v1` with `/mcp`).
 
 ### Flow 2: Identity Linking
 
@@ -156,6 +157,14 @@ sequenceDiagram
   - If Stripe or VNPay payment initiation fails with a transient error, UCP reverts the session to `incomplete` so `complete` can be retried idempotently (same checkout ID replays the order and payment idempotency keys). If the payment result is `FAILED`/`CANCELED`/`REFUNDED` (e.g. declined card or VNPay error), UCP marks the session `canceled` with the placed order ID and returns `402 payment_failed`; backend `PaymentFailed` cancels the pending order and releases stock and all vouchers.
   - If a Stripe payment returns `requires_action` without a hosted challenge URL, or a VNPay payment returns no redirect URL while still pending, UCP calls the backend internal `POST /internal/ucp/payments/cancel-pending` to fail the pending payment, marks the session `canceled`, and returns `402 payment_failed`. On 3DS or VNPay sync failure Get Checkout marks the session `canceled`; backend payment failure cancels the order.
   - Invalid discount codes fail in the backend before cart item mutation (cart voucher replacement happens before `saveCartItems`, which preserves voucher slots) and before order persistence at completion, leaving no partial cart/order state.
+
+### Flow 5b: MCP Binding (`POST /ucp/mcp`)
+
+- **Endpoint**: `POST /ucp/mcp` (Streamable HTTP, JSON-RPC 2.0, stateless; `GET` returns 405 because server-initiated SSE streams are not offered). Protected by the same `X-UCP-Api-Key`/buyer/platform credential filters as the REST endpoints; `UcpScopePolicy` enforces scopes per MCP tool call.
+- **Controller**: [`UcpMcpController`](../../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpMcpController.java) implements `initialize` (echoes the client protocol version and includes server instructions for payment handlers/defaults), `notifications/initialized` (202), `ping`, `tools/list`, and `tools/call`.
+- **Tools**: `search_catalog`, `lookup_catalog`, `get_product`, `create_cart`, `get_cart`, `update_cart`, `cancel_cart`, `create_checkout`, `get_checkout`, `update_checkout`, `complete_checkout`, `cancel_checkout`, `get_order`. Tools delegate to the same application services as the REST controllers (schema validation, payment redaction, idempotent checkout completion, and failure paths remain in the application layer).
+- **Scope mapping**: catalog tools are public; cart/checkout writes require `ucp.cart.write`/`WRITE_CART`; checkout reads require `ucp.checkout.read`/`READ_CART`; `complete_checkout` requires `ucp.checkout.complete`/`PLACE_ORDERS` and a `BUYER` owner; `get_order` requires `ucp.order.read`/`READ_ORDERS`. Agent credentials are checked per tool; buyer JWT/platform credentials bypass agent scope checks as on REST.
+- **Errors**: UCP protocol failures (`UcpProtocolException`) are returned as MCP tool results with `isError: true` and the UCP error code/message/path; malformed JSON-RPC returns standard JSON-RPC errors (`-32700`, `-32600`, `-32601`, `-32602`).
 
 ### Flow 6: Order Snapshots & Webhook Push
 

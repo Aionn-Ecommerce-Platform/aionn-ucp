@@ -299,6 +299,14 @@ shipping fee) and return per-code `appliedDiscounts`, so UCP checkout totals and
 `discounts.applied` reflect the expected discounts before completion; the
 placed order remains the authoritative total.
 
+In addition to the REST controllers, the adapter exposes the UCP shopping
+capabilities through a Streamable HTTP MCP binding at `POST /ucp/mcp`
+(advertised in discovery as a `"transport": "mcp"` service entry). The MCP
+server is stateless JSON-RPC 2.0, reuses the same authentication filters and
+application services as REST, and enforces per-tool scopes; it is implemented
+inside the existing UCP service (no separate infrastructure), so ALB routing
+for `/ucp/*` reaches it directly.
+
 During `complete`, UCP inspects the `payment.instruments` list (preferring
 `selected=true`, otherwise the first entry) and accepts only handler IDs
 advertised in discovery:

@@ -52,8 +52,16 @@ public class DiscoveryController {
                         return services;
                 }
                 if (caps.cart() || caps.checkout() || caps.catalog() || caps.order()) {
-                        services.put("dev.ucp.shopping", List.of(
-                                        Map.of(KEY_VERSION, version, "transport", "rest", "endpoint", endpoint)));
+                        Map<String, Object> restService = Map.of(
+                                        KEY_VERSION, version, "transport", "rest", "endpoint", endpoint);
+                        Map<String, Object> mcpService = new LinkedHashMap<>();
+                        mcpService.put(KEY_VERSION, version);
+                        mcpService.put("transport", "mcp");
+                        mcpService.put("spec", "https://ucp.dev/" + version + "/specification/overview");
+                        mcpService.put("schema", "https://ucp.dev/" + version
+                                        + "/services/shopping/mcp.openrpc.json");
+                        mcpService.put("endpoint", mcpEndpoint(endpoint));
+                        services.put("dev.ucp.shopping", List.of(restService, mcpService));
                 }
                 if (caps.identityLinking()) {
                         services.put("dev.ucp.common", List.of(
@@ -110,6 +118,14 @@ public class DiscoveryController {
 
         private static String schemaUrl(String version, String path) {
                 return UcpProtocolConstants.SCHEMA_PREFIX + path;
+        }
+
+        static String mcpEndpoint(String restEndpoint) {
+                String base = restEndpoint.trim().replaceAll("/+$", "");
+                if (base.endsWith("/v1")) {
+                        base = base.substring(0, base.length() - 3);
+                }
+                return base + "/mcp";
         }
 
         public DiscoveryController(BusinessProfileValidationPort validator) {
