@@ -62,6 +62,9 @@ public class UcpCheckoutApplicationService {
     private static final String INTERNAL_ACTION_URL = "_ucp_action_url";
     private static final String INTERNAL_ACTION_ID = "_ucp_action_id";
     private static final String INTERNAL_INSTRUMENT_ID = "_ucp_instrument_id";
+    private static final String INTERNAL_ACTION_KIND = "_ucp_action_kind";
+    private static final String ACTION_KIND_THREE_DS = "three_ds";
+    private static final String ACTION_KIND_REDIRECT = "redirect";
 
     private final UcpCheckoutSessionPort sessionPort;
     private final CartOperationsPort cartPort;
@@ -410,8 +413,10 @@ public class UcpCheckoutApplicationService {
             Map<String, Object> selectedInstrument = UcpPaymentSanitizer.selectInstrument(executionPayment);
             String selectedHandlerId = selectedInstrument == null ? null : str(selectedInstrument.get("handler_id"));
             boolean stripeFlow = UcpPaymentHandlers.isStripeHandler(selectedHandlerId);
+            boolean vnpayFlow = UcpPaymentHandlers.isVnpayHandler(selectedHandlerId);
             boolean codFlow = UcpPaymentHandlers.isCodHandler(selectedHandlerId);
-            if (selectedInstrument == null || selectedHandlerId == null || (!stripeFlow && !codFlow)) {
+            if (selectedInstrument == null || selectedHandlerId == null
+                    || (!stripeFlow && !codFlow && !vnpayFlow)) {
                 throw new UcpProtocolException(400, selectedInstrument == null ? "payment_required" : "invalid_request",
                         selectedInstrument == null
                                 ? "Complete Checkout requires a selected payment instrument"
@@ -422,6 +427,10 @@ public class UcpCheckoutApplicationService {
             if (stripeFlow && paymentInitiationPort == null) {
                 throw new UcpProtocolException(503, "payment_unavailable",
                         "Stripe token payment is not configured", SEVERITY_ERROR, PATH_PAYMENT);
+            }
+            if (vnpayFlow && paymentInitiationPort == null) {
+                throw new UcpProtocolException(503, "payment_unavailable",
+                        "VNPay payment is not configured", SEVERITY_ERROR, PATH_PAYMENT);
             }
 
             ValidatedPricing validated = validateItemsAndDeterminePricing(effective.items());
@@ -448,7 +457,7 @@ public class UcpCheckoutApplicationService {
 
             String paymentMethodId = stripeFlow
                     ? UcpPaymentHandlers.STRIPE_HANDLER_ID
-                    : UcpPaymentHandlers.COD_HANDLER_ID;
+                    : vnpayFlow ? UcpPaymentHandlers.VNPAY_HANDLER_ID : UcpPaymentHandlers.COD_HANDLER_ID;
             OrderPlacementPort.PlaceCommand.ShippingAddress shippingAddress = resolveShippingAddress(completing);
 
             List<String> voucherCodes = completing.voucherCodes();
@@ -479,12 +488,16 @@ public class UcpCheckoutApplicationService {
                                             LinkedHashMap::new))
                             : validated.priceSnapshot();
 
-            if (stripeFlow) {
-                String returnUrl = paymentReturnUrl(placedOrder.orderId());
+            if (stripeFlow || vnpayFlow) {
+                // Stripe 3DS hands off to a hosted challenge URL; VNPay hands off to its hosted payment page.
                 PaymentInitiationPort.Result paymentResult;
                 try {
-                    paymentResult = paymentInitiationPort.initiateStripePayment(
-                            placedOrder.orderId(), completing.userId(), stripeToken, returnUrl, checkoutId);
+                    paymentResult = stripeFlow
+                            ? paymentInitiationPort.initiateStripePayment(
+                                    placedOrder.orderId(), completing.userId(), stripeToken,
+                                    paymentReturnUrl(placedOrder.orderId()), checkoutId)
+                            : paymentInitiationPort.initiateVnpayPayment(
+                                    placedOrder.orderId(), completing.userId(), null, checkoutId);
                 } catch (RuntimeException ex) {
                     revertCompleting(completing, now);
                     throw ex;
@@ -505,9 +518,14 @@ public class UcpCheckoutApplicationService {
                         String instrumentId = selectedInstrument == null ? null : str(selectedInstrument.get("id"));
                         paymentWithAction.put(INTERNAL_PAYMENT_ID, paymentResult.paymentId());
                         paymentWithAction.put(INTERNAL_ACTION_URL, paymentResult.redirectUrl());
-                        paymentWithAction.put(INTERNAL_ACTION_ID, "three_ds_" + paymentResult.paymentId());
+                        paymentWithAction.put(INTERNAL_ACTION_ID,
+                                (vnpayFlow ? "vnpay_" : "three_ds_") + paymentResult.paymentId());
                         paymentWithAction.put(INTERNAL_INSTRUMENT_ID,
-                                instrumentId == null || instrumentId.isBlank() ? "stripe_card" : instrumentId);
+                                instrumentId == null || instrumentId.isBlank()
+                                        ? (vnpayFlow ? "vnpay_bank" : "stripe_card")
+                                        : instrumentId);
+                        paymentWithAction.put(INTERNAL_ACTION_KIND,
+                                vnpayFlow ? ACTION_KIND_REDIRECT : ACTION_KIND_THREE_DS);
                         UcpCheckoutSession pending = completing.withPaymentAction(
                                 placedOrder.orderId(), paymentWithAction, now, completedPriceSnapshot);
                         boolean savedPending = sessionPort.updateIfMatches(
@@ -527,9 +545,10 @@ public class UcpCheckoutApplicationService {
                         validateResponseSchema(response);
                         return response;
                     }
-                    if (paymentResult == null || !failed) {
-                        cancelPendingPaymentBestEffort(placedOrder.orderId());
-                    }
+                    // Best-effort cleanup: ask the backend to fail any pending payment so the
+                    // placed order can be cancelled; uncancellable redirect payments (VNPay)
+                    // are failed by the backend payment timeout sweep (20 minutes on prod).
+                    cancelPendingPaymentBestEffort(placedOrder.orderId());
                     UcpCheckoutSession canceled = completing.withCanceledForOrder(
                             placedOrder.orderId(), now, completing.priceSnapshot());
                     boolean canceledSaved = sessionPort.updateIfMatches(
@@ -1057,16 +1076,20 @@ public class UcpCheckoutApplicationService {
             String actionId = internalValue(session.payment(), INTERNAL_ACTION_ID);
             String instrumentId = internalValue(session.payment(), INTERNAL_INSTRUMENT_ID);
             if (actionUrl != null && actionId != null) {
-                Map<String, Object> config = new LinkedHashMap<>();
-                config.put("payment_instrument_id",
-                        instrumentId == null || instrumentId.isBlank() ? "stripe_card" : instrumentId);
-                config.put("url", actionUrl);
-                Map<String, Object> instance = new LinkedHashMap<>();
-                instance.put("id", actionId);
-                instance.put("config", config);
-                actions = new LinkedHashMap<>();
-                actions.put(THREE_DS_ACTION, List.of(instance));
+                String actionKind = internalValue(session.payment(), INTERNAL_ACTION_KIND);
                 continueUrl = actionUrl;
+                // Hosted-page handoffs (VNPay) only expose continue_url; 3DS emits its Action as well.
+                if (!ACTION_KIND_REDIRECT.equals(actionKind)) {
+                    Map<String, Object> config = new LinkedHashMap<>();
+                    config.put("payment_instrument_id",
+                            instrumentId == null || instrumentId.isBlank() ? "stripe_card" : instrumentId);
+                    config.put("url", actionUrl);
+                    Map<String, Object> instance = new LinkedHashMap<>();
+                    instance.put("id", actionId);
+                    instance.put("config", config);
+                    actions = new LinkedHashMap<>();
+                    actions.put(THREE_DS_ACTION, List.of(instance));
+                }
             }
         }
 

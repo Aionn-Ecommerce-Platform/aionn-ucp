@@ -45,6 +45,15 @@ class UcpPaymentDiscoveryTest {
                 .asText()).isEqualTo("cod");
         assertThat(profile.at("/ucp/payment_handlers/" + UcpPaymentHandlers.COD_HANDLER_KEY + "/0/schema").asText())
                 .isEqualTo(UcpPaymentHandlers.COD_SCHEMA_URL);
+        assertThat(profile.at("/ucp/payment_handlers/" + UcpPaymentHandlers.VNPAY_HANDLER_KEY).isArray()).isTrue();
+        assertThat(profile.at("/ucp/payment_handlers/" + UcpPaymentHandlers.VNPAY_HANDLER_KEY + "/0/id").asText())
+                .isEqualTo(UcpPaymentHandlers.VNPAY_HANDLER_ID);
+        assertThat(profile.at("/ucp/payment_handlers/" + UcpPaymentHandlers.VNPAY_HANDLER_KEY + "/0/config/provider")
+                .asText()).isEqualTo("vnpay");
+        assertThat(profile.at("/ucp/payment_handlers/" + UcpPaymentHandlers.VNPAY_HANDLER_KEY + "/0/schema").asText())
+                .isEqualTo(UcpPaymentHandlers.VNPAY_SCHEMA_URL);
+        assertThat(profile.at("/ucp/payment_handlers/" + UcpPaymentHandlers.VNPAY_HANDLER_KEY
+                + "/0/available_instruments/0/type").asText()).isEqualTo("bank");
         assertThat(profile.at("/ucp/payment_handlers/" + UcpPaymentHandlers.STRIPE_HANDLER_KEY + "/0/version").asText())
                 .isEqualTo("2026-08-25");
         assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.discount/0/schema").asText())

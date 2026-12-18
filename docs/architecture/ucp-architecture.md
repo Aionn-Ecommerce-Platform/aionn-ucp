@@ -41,7 +41,7 @@ those decisions; it does not transfer business-rule ownership to the agent.
 
 A payment handler is a specification that connects platform, business, and any
 handler-specific participant; it is not one universal Aionn-to-PSP API. The
-adapter advertises two authority-bound handlers:
+adapter advertises three authority-bound handlers:
 
 - **Stripe tokenized card** (`vn.id.tuantranpro.api.stripe_tokenizer`, schema
   at `https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json`).
@@ -50,16 +50,23 @@ adapter advertises two authority-bound handlers:
   selected instrument, forwards the token once to the backend internal payment
   API (`POST /internal/ucp/payments/initiate`), and never stores or echoes the
   credential.
+- **VNPay hosted page** (`vn.id.tuantranpro.api.vnpay`, schema at
+  `https://api.tuantranpro.id.vn/ucp/schemas/vnpay.json`). The platform submits a
+  selected instrument with `handler_id: "vnpay"` and `type: "bank"`; no
+  credential is required. The adapter places the order with backend
+  `paymentMethodId=vnpay` and starts a VNPay payment through
+  `POST /internal/ucp/payments/initiate-redirect`, returning
+  `complete_in_progress` with the signed VNPay URL in `continue_url`.
 - **Cash on Delivery** (`vn.id.tuantranpro.api.cod`, schema at
   `https://api.tuantranpro.id.vn/ucp/schemas/cod.json`). The platform submits a
   selected instrument with `handler_id: "cod"` and `type: "cash"`; no
   credential is required and the adapter places the order with backend
   `paymentMethodId=cod`.
 
-Aionn's backend payment module confirms a Stripe PaymentIntent and owns all
-authorization, capture, refund, and payment state. Any handler other than the
-two advertised handlers is rejected with `400 invalid_request`; unsupported
-payment handlers remain unadvertised.
+Aionn's backend payment module confirms Stripe PaymentIntents and VNPay
+return/IPN callbacks and owns all authorization, capture, refund, and payment
+state. Any handler other than the three advertised handlers is rejected with
+`400 invalid_request`; unsupported payment handlers remain unadvertised.
 
 ## 2. Repository structure
 
@@ -259,7 +266,7 @@ sequenceDiagram
     U->>U: Recalculate authoritative checkout snapshot
     U-->>P: Updated checkout
 
-    P->>U: Complete checkout (Stripe token or COD + Idempotency-Key)
+    P->>U: Complete checkout (Stripe token, VNPay or COD + Idempotency-Key)
     U->>U: Resolve selected advertised handler and extract opaque Stripe token (if Stripe)
     U->>U: Resolve shipping destination
     U->>O: Place headless order with paymentMethodId and checkoutId idempotency key
@@ -321,6 +328,18 @@ advertised in discovery:
   data collection is not emitted because the Stripe test/live PaymentIntent
   confirmation used here does not require a separate browser collection
   surface.
+- **VNPay** (`vnpay` / `vn.id.tuantranpro.api.vnpay`) requires no credential.
+  UCP places the headless order with `paymentMethodId=vnpay` and calls
+  `POST /internal/ucp/payments/initiate-redirect`; the backend creates the
+  VNPay payment and returns the signed hosted payment URL. UCP persists the
+  checkout as `complete_in_progress` with that URL as `continue_url` and
+  without a 3DS Action; the platform or agent presents the URL to the buyer,
+  who completes payment on VNPay. Get Checkout syncs the pending payment via
+  `POST /internal/ucp/payments/{paymentId}/sync`, moving the checkout to
+  `completed` once the VNPay return/IPN confirms the payment or `canceled`
+  when it fails. A failed initiation result returns `402 payment_failed`;
+  a pending payment without a redirect URL triggers internal pending-payment
+  cancellation before the same response.
 - **Cash on Delivery** (`cod` / `vn.id.tuantranpro.api.cod`) requires no
   credential and places the order with `paymentMethodId=cod`.
 
@@ -340,7 +359,7 @@ pricing, and stock semantics.
 | Available and reserved stock | `inventory` | Request reservation/commit/release |
 | Voucher and discount rules | `promotion` | Expose negotiated discount extension |
 | Shipment and rate truth | `shipping` | Expose fulfillment choices and lifecycle |
-| Payment and refund truth | `payment` | Validate Stripe token instrument, forward to backend internal payment API; backend owns Stripe PaymentIntent confirmation and refund |
+| Payment and refund truth | `payment` | Validate Stripe token / VNPay instruments, forward to backend internal payment API; backend owns Stripe PaymentIntent confirmation, VNPay return/IPN, and refund |
 | User, address and OAuth consent | `identity` | Implement identity-linking protocol boundary |
 | Customer communications | `notification` | Trigger through internal events |
 | Negotiated capabilities | `ucp` | Own negotiation result and protocol context |
@@ -495,7 +514,7 @@ flowchart LR
 The coupling that remains is the versioned internal HTTP contract. Keep the
 request/response DTOs aligned with the backend ports, keep outbound payloads and
 inbound requests validated through `UcpSchemaValidationPort` against the pinned
-UCP schemas, retain handler credential checks for Stripe tokens, and keep
+UCP schemas, retain handler checks for Stripe tokens and VNPay redirects, and keep
 transport concerns out of the domain model so future contract changes stay
 localized. Operational health is exposed at `/actuator/health` and
 `/actuator/health/readiness`; Prometheus metrics are protected by
