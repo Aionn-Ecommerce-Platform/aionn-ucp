@@ -68,6 +68,10 @@ public final class UcpPaymentHandlers {
     }
 
     public static Map<String, List<Map<String, Object>>> checkoutRegistry(String version) {
-        return registry(version, "test");
+        return checkoutRegistry(version, "test");
+    }
+
+    public static Map<String, List<Map<String, Object>>> checkoutRegistry(String version, String environment) {
+        return registry(version, environment);
     }
 }

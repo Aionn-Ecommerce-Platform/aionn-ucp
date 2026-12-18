@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -120,6 +121,20 @@ class InMemoryUcpCheckoutSessionAdapterTest {
         assertThat(adapter.size()).isEqualTo(1);
         assertThat(adapter.findById("chk-active")).isPresent();
         assertThat(adapter.findById("chk-expired")).isEmpty();
+    }
+
+    @Test
+    void findByIdRetainsExpiredCompleteInProgressSessionForPaymentSync() {
+        UcpCheckoutSession pending = new UcpCheckoutSession(
+                "chk-pending", "user-1", null, "complete_in_progress", "USD", Map.of(),
+                null, null, "ord-1", now.minusSeconds(7200), now.minusSeconds(7200), now.minusSeconds(100),
+                Map.of(), Map.of("_ucp_payment_id", "pay-1"), null, List.of(), 2L);
+
+        adapter.save(pending);
+
+        assertThat(adapter.findById("chk-pending")).isPresent();
+        adapter.evictExpired();
+        assertThat(adapter.findById("chk-pending")).isPresent();
     }
 
     @Test

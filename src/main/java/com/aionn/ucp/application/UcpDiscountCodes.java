@@ -4,6 +4,7 @@ import com.aionn.ucp.domain.exception.UcpProtocolException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -37,7 +38,7 @@ public final class UcpDiscountCodes {
                         "Discount codes must be non-blank strings", SEVERITY_ERROR, PATH_DISCOUNT_CODES);
             }
             String trimmed = code.trim();
-            if (!seen.add(trimmed)) {
+            if (!seen.add(trimmed.toLowerCase(Locale.ROOT))) {
                 throw new UcpProtocolException(400, "invalid_request",
                         "Duplicate discount code: " + trimmed, SEVERITY_ERROR, PATH_DISCOUNT_CODES);
             }

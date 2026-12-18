@@ -74,6 +74,8 @@ public class UcpCheckoutApplicationService {
     private final AddressLookupPort addressLookupPort;
     private final CheckoutQuotePort checkoutQuotePort;
     private final PaymentInitiationPort paymentInitiationPort;
+    @org.springframework.beans.factory.annotation.Value("${aionn.ucp.payment-handler-environment:test}")
+    private String paymentHandlerEnvironment = "test";
     private final ObjectMapper objectMapper = new ObjectMapper();
     private static final int STRIPE_COUNT = 256;
     private static final int MAX_LINE_ITEMS = 100;
@@ -507,7 +509,7 @@ public class UcpCheckoutApplicationService {
                         paymentWithAction.put(INTERNAL_INSTRUMENT_ID,
                                 instrumentId == null || instrumentId.isBlank() ? "stripe_card" : instrumentId);
                         UcpCheckoutSession pending = completing.withPaymentAction(
-                                placedOrder.orderId(), paymentWithAction, now);
+                                placedOrder.orderId(), paymentWithAction, now, completedPriceSnapshot);
                         boolean savedPending = sessionPort.updateIfMatches(
                                 pending, completing.version(), completing.status());
                         if (!savedPending) {
@@ -1045,7 +1047,8 @@ public class UcpCheckoutApplicationService {
                 ? UcpOrderConfirmationResponse.of(session.orderId(), protocolPolicy.storefrontBaseUrl())
                 : null;
 
-        UcpResponseMetadata ucpMetadata = UcpResponseMetadata.checkoutSuccess(UcpProtocolConstants.VERSION);
+        UcpResponseMetadata ucpMetadata = UcpResponseMetadata.checkoutSuccess(
+                UcpProtocolConstants.VERSION, paymentHandlerEnvironment);
 
         Map<String, List<Map<String, Object>>> actions = null;
         String continueUrl = null;

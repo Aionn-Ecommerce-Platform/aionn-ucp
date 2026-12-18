@@ -501,6 +501,24 @@ class UcpCartApplicationServiceTest {
         }
 
         @Test
+        void createCartRejectsCaseInsensitiveDuplicateDiscountCodes() {
+                UcpCartRequest request = new UcpCartRequest(
+                                List.of(new UcpLineItemRequest("li_1", new UcpItemRequest("sku-100"), 1)),
+                                null, null, Map.of("codes", List.of("SAVE10", "save10")));
+                when(pricingPort.resolvePricing(List.of("sku-100"))).thenReturn(Map.of("sku-100",
+                                new PricingQueryPort.SkuPricing("sku-100", "merchant-1",
+                                                BigDecimal.valueOf(19.99), "USD", true)));
+
+                assertThatThrownBy(() -> service.createCart(request, "user-1"))
+                                .isInstanceOf(UcpProtocolException.class)
+                                .satisfies(ex -> {
+                                        UcpProtocolException ucpEx = (UcpProtocolException) ex;
+                                        assertThat(ucpEx.getStatusCode()).isEqualTo(400);
+                                        assertThat(ucpEx.getErrorCode()).isEqualTo("invalid_request");
+                                });
+        }
+
+        @Test
         void createCartThrowsWhenAggregatedQuantityOverflows() {
                 UcpCartRequest request = new UcpCartRequest(
                                 List.of(

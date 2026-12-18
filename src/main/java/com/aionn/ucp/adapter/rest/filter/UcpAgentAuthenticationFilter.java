@@ -159,7 +159,8 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
 
     private boolean isPublicCatalog(HttpServletRequest request) {
         String path = request.getRequestURI();
-        return path != null && (path.startsWith("/ucp/v1/catalog") || path.startsWith("/ucp/catalog"));
+        return path != null && (path.startsWith("/ucp/v1/catalog") || path.startsWith("/ucp/catalog")
+                || path.startsWith("/ucp/schemas"));
     }
 
     private AgentCredentialPort.AgentCredential authenticateAgent(String apiKey) {

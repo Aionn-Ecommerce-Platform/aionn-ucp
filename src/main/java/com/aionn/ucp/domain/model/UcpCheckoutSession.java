@@ -197,6 +197,11 @@ public record UcpCheckoutSession(
 
     public UcpCheckoutSession withPaymentAction(String placedOrderId, Map<String, Object> paymentWithAction,
             Instant now) {
+        return withPaymentAction(placedOrderId, paymentWithAction, now, priceSnapshot);
+    }
+
+    public UcpCheckoutSession withPaymentAction(String placedOrderId, Map<String, Object> paymentWithAction,
+            Instant now, Map<String, Long> placedPriceSnapshot) {
         return new UcpCheckoutSession(
                 id,
                 userId,
@@ -210,7 +215,7 @@ public record UcpCheckoutSession(
                 createdAt,
                 now,
                 expiresAt,
-                priceSnapshot,
+                placedPriceSnapshot != null ? placedPriceSnapshot : priceSnapshot,
                 paymentWithAction,
                 fulfillment,
                 voucherCodes,

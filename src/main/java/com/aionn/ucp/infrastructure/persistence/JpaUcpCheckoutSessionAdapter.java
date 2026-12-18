@@ -58,7 +58,7 @@ public class JpaUcpCheckoutSessionAdapter implements UcpCheckoutSessionPort {
             return Optional.empty();
         }
         return repository.findById(id)
-                .filter(e -> !isExpired(e.getExpiresAt()) || isTerminal(e.getStatus()))
+                .filter(e -> !isExpired(e.getExpiresAt()) || isRetainedAfterExpiry(e.getStatus()))
                 .map(this::toDomain);
     }
 
@@ -96,8 +96,9 @@ public class JpaUcpCheckoutSessionAdapter implements UcpCheckoutSessionPort {
         return expiresAt != null && now().isAfter(expiresAt);
     }
 
-    private static boolean isTerminal(String status) {
-        return "completed".equalsIgnoreCase(status) || "canceled".equalsIgnoreCase(status);
+    private static boolean isRetainedAfterExpiry(String status) {
+        return "completed".equalsIgnoreCase(status) || "canceled".equalsIgnoreCase(status)
+                || "complete_in_progress".equalsIgnoreCase(status);
     }
 
     private UcpCheckoutSessionEntity toEntity(UcpCheckoutSession s) {

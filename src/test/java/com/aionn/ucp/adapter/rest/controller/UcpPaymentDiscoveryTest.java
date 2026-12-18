@@ -56,4 +56,15 @@ class UcpPaymentDiscoveryTest {
         assertThat(profile.at("/ucp/capabilities/dev.ucp.common.payment.authentication/0/schema").asText())
                 .isEqualTo("https://ucp.dev/schemas/common/payment_authentication.json");
     }
+
+    @Test
+    void checkoutRegistryUsesTheConfiguredStripeEnvironment() {
+        ObjectNode metadata = mapper.valueToTree(
+                com.aionn.ucp.adapter.rest.dto.cart.UcpResponseMetadata.checkoutSuccess("2026-08-25", "live"));
+
+        assertThat(metadata.at("/payment_handlers/" + UcpPaymentHandlers.STRIPE_HANDLER_KEY
+                + "/0/config/environment").asText()).isEqualTo("live");
+        assertThat(metadata.at("/payment_handlers/" + UcpPaymentHandlers.STRIPE_HANDLER_KEY
+                + "/0/config/provider").asText()).isEqualTo("stripe");
+    }
 }

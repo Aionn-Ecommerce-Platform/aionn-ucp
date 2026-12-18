@@ -26,11 +26,15 @@ public record UcpResponseMetadata(
 
 
     public static UcpResponseMetadata checkoutSuccess(String version) {
+        return checkoutSuccess(version, "test");
+    }
+
+    public static UcpResponseMetadata checkoutSuccess(String version, String environment) {
         Map<String, List<Map<String, Object>>> capabilities = new java.util.LinkedHashMap<>();
         capabilities.put("dev.ucp.shopping.discount", List.of(Map.of("version", version)));
         capabilities.put("dev.ucp.common.payment.authentication", List.of(
                 Map.of("version", version, "extends", "dev.ucp.shopping.checkout")));
         return new UcpResponseMetadata(version, "success", capabilities,
-                com.aionn.ucp.application.UcpPaymentHandlers.checkoutRegistry(version));
+                com.aionn.ucp.application.UcpPaymentHandlers.checkoutRegistry(version, environment));
     }
 }

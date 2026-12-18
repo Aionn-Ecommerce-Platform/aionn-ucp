@@ -72,11 +72,14 @@ class JpaUcpCheckoutSessionAdapterTest {
                 .thenReturn(Optional.of(entity("expired-open", "incomplete", NOW.minusSeconds(60))));
         when(repository.findById("expired-done"))
                 .thenReturn(Optional.of(entity("expired-done", "completed", NOW.minusSeconds(60))));
+        when(repository.findById("expired-pending"))
+                .thenReturn(Optional.of(entity("expired-pending", "complete_in_progress", NOW.minusSeconds(60))));
         when(repository.findById("active"))
                 .thenReturn(Optional.of(entity("active", "incomplete", NOW.plusSeconds(60))));
 
         assertThat(adapter.findById("expired-open")).isEmpty();
         assertThat(adapter.findById("expired-done")).isPresent();
+        assertThat(adapter.findById("expired-pending")).isPresent();
         assertThat(adapter.findById("active")).isPresent();
         assertThat(adapter.findById(null)).isEmpty();
     }
