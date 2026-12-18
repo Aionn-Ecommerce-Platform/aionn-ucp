@@ -371,7 +371,9 @@ public class UcpCheckoutApplicationService {
                             : existing.payment(),
                     request.fulfillment() != null ? request.fulfillment() : existing.fulfillment(),
                     UcpDiscountCodes.from(request.discounts()).orElse(existing.voucherCodes()));
-            updated = filterUnappliedVoucherCodes(updated);
+            if (request.discounts() != null) {
+                updated = filterUnappliedVoucherCodes(updated);
+            }
 
             boolean saved = sessionPort.updateIfMatches(updated, existing.version(), existing.status());
             if (!saved) {
@@ -462,7 +464,6 @@ public class UcpCheckoutApplicationService {
             }
 
             ValidatedPricing validated = validateItemsAndDeterminePricing(effective.items());
-            effective = filterUnappliedVoucherCodes(effective);
 
             // Reserve a durable 'completing' state before invoking placeHeadless.
             UcpCheckoutSession completing = effective.isCompleting() ? effective : effective.withCompleting(now);
@@ -983,7 +984,7 @@ public class UcpCheckoutApplicationService {
             return session;
         }
         CheckoutQuotePort.Quote quote = quoteCheckout(session);
-        if (quote == null) {
+        if (quote == null || (quote.discountMinor() > 0 && quote.appliedDiscounts().isEmpty())) {
             return session;
         }
         Set<String> applied = quote.appliedDiscounts().stream()

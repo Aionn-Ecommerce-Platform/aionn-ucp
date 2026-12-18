@@ -72,9 +72,9 @@ public class UcpMcpController {
             "vouchers (code, discount, scope, minimum order, expiry, usable state); ask which usable code to apply",
             "and pass selected codes in discounts.codes (up to 3: platform, shop, shipping). If list_my_vouchers",
             "returns insufficient_scope, skip wallet discovery and ask the buyer for voucher codes manually or",
-            "continue without a voucher. Only codes applicable to the current items appear in discounts.applied;",
-            "inapplicable codes (for example minimum order not met) are ignored, so tell the user they could not be",
-            "applied and proceed without them. Never invent voucher codes or rely on an unapplied code.",
+            "continue without a voucher. Cart responses echo stored codes in discounts.codes; checkout responses",
+            "show only codes applicable to the current items in discounts.applied (inapplicable codes are ignored),",
+            "so tell the user when a code could not be applied and proceed without it. Never invent voucher codes",
             "For card payments use only cards saved on the buyer's Aionn account: call list_payment_methods, show",
             "brand and last 4 digits (e.g. 'VISA •••• 4242') and ask which card to use when several are saved;",
             "never show the method id. Pass the chosen id in complete_checkout credential",
@@ -509,7 +509,8 @@ public class UcpMcpController {
         Map<String, Object> discounts = new LinkedHashMap<>();
         discounts.put("type", "object");
         discounts.put("description", "Discount codes: {codes:[...]} (up to 3: platform, shop, shipping)."
-                + " Only applicable codes are applied and returned in discounts.applied; inapplicable codes are ignored.");
+                + " Cart responses echo stored codes in discounts.codes; checkout responses return only applicable"
+                + " codes in discounts.applied (inapplicable codes are ignored).");
         discounts.put("properties", Map.of("codes", arrayProp("string", "Voucher codes")));
         return discounts;
     }
@@ -655,11 +656,12 @@ public class UcpMcpController {
                 "List voucher codes saved in the authenticated buyer's Aionn wallet, with discount, scope, type,"
                         + " minimum order value, expiry and usability. Before creating or updating a cart/checkout,"
                         + " show usable vouchers to the user, ask which to apply, then pass selected codes in"
-                        + " discounts.codes (up to 3: platform, shop, shipping). Only codes applicable to the"
-                        + " current items appear in discounts.applied; inapplicable codes are ignored, so tell the"
-                        + " user and proceed without them. If this tool returns insufficient_scope, ask the buyer"
-                        + " for voucher codes manually or continue without a voucher. Present code, discount and"
-                        + " minimum order in VND; never invent codes. Returns {vouchers:[...], total, page, limit}.",
+                        + " discounts.codes (up to 3: platform, shop, shipping). Cart responses echo stored codes in"
+                        + " discounts.codes; checkout responses show only applicable codes in discounts.applied"
+                        + " (inapplicable codes are ignored), so tell the user when a code could not be applied and"
+                        + " proceed without it. If this tool returns insufficient_scope, ask the buyer for voucher"
+                        + " codes manually or continue without a voucher. Present code, discount and minimum order"
+                        + " in VND; never invent codes. Returns {vouchers:[...], total, page, limit}.",
                 schema(Map.of(
                         "status", stringProp("Optional wallet status filter: CLAIMED | RESERVED | APPLIED"
                                 + " | RELEASED | EXPIRED"),

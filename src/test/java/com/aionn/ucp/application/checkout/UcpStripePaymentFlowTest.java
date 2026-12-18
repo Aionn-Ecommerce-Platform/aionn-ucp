@@ -491,6 +491,56 @@ class UcpStripePaymentFlowTest {
     }
 
     @Test
+    void itemOnlyCheckoutUpdateDoesNotSilentlyDropStoredVoucherCode() {
+        Map<String, Object> destination = Map.of(
+                "id", "dest-1",
+                "type", "shipping_address",
+                "first_name", "Jane",
+                "last_name", "Doe",
+                "phone_number", "+84900000000",
+                "street_address", "123 Main St",
+                "address_locality", "Hanoi",
+                "address_region", "HN",
+                "address_country", "VN");
+        Map<String, Object> fulfillment = Map.of("methods", List.of(Map.of(
+                "type", "shipping",
+                "selected_destination_id", "dest-1",
+                "destinations", List.of(destination))));
+        when(checkoutQuotePort.quote(any()))
+                .thenReturn(new CheckoutQuotePort.Quote(
+                        "VND", 365000L, 0L, 50000L, 315000L,
+                        List.of(new CheckoutQuotePort.LinePrice("sku-1", 365000L, 365000L)),
+                        List.of(new CheckoutQuotePort.AppliedDiscount("SHOP25-036", 50000L, false))))
+                .thenReturn(new CheckoutQuotePort.Quote(
+                        "VND", 365000L, 0L, 0L, 365000L,
+                        List.of(new CheckoutQuotePort.LinePrice("sku-1", 365000L, 365000L)),
+                        List.of()));
+        UcpCheckoutRequest create = new UcpCheckoutRequest(
+                null,
+                List.of(new com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest(
+                        "li_1",
+                        new com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest("sku-1"),
+                        1)),
+                null, null, null, fulfillment,
+                Map.of("codes", List.of("SHOP25-036")));
+        UcpCheckoutResponse created = service.createCheckout(create, "user-1");
+        assertThat(sessionPort.findById(created.id()).orElseThrow().voucherCodes())
+                .containsExactly("SHOP25-036");
+
+        UcpCheckoutRequest updateItemsOnly = new UcpCheckoutRequest(
+                null,
+                List.of(new com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest(
+                        "li_1",
+                        new com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest("sku-1"),
+                        1)),
+                null, null, null, fulfillment, null);
+        service.updateCheckout(created.id(), updateItemsOnly, "user-1");
+
+        assertThat(sessionPort.findById(created.id()).orElseThrow().voucherCodes())
+                .containsExactly("SHOP25-036");
+    }
+
+    @Test
     void stripeRequiresActionReturnsThreeDsChallengeAndSyncCompletesCheckout() {
         UcpCheckoutRequest request = requestWithPayment(savedCardPayment(SAVED_METHOD_ID));
         UcpCheckoutResponse created = service.createCheckout(request, "user-1");
