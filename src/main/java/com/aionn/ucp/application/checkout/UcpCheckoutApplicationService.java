@@ -37,8 +37,11 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -235,6 +238,7 @@ public class UcpCheckoutApplicationService {
                         validated.currency(), now, validated.priceSnapshot(),
                         UcpPaymentSanitizer.sanitize(request.payment()), request.fulfillment(),
                         voucherCodes);
+                updated = filterUnappliedVoucherCodes(updated);
                 boolean saved = sessionPort.updateIfMatches(updated, session.version(), session.status());
                 if (!saved) {
                     throw new UcpProtocolException(409, "conflict",
@@ -250,7 +254,7 @@ public class UcpCheckoutApplicationService {
             Instant expiresAt = now.plus(protocolPolicy.checkoutTtl());
             List<String> voucherCodes = resolveDiscountCodes(request, cart.voucherCodes());
 
-            UcpCheckoutSession session = new UcpCheckoutSession(
+            UcpCheckoutSession session = filterUnappliedVoucherCodes(new UcpCheckoutSession(
                     checkoutId,
                     userId,
                     cartId,
@@ -267,7 +271,7 @@ public class UcpCheckoutApplicationService {
                     UcpPaymentSanitizer.sanitize(request.payment()),
                     request.fulfillment(),
                     voucherCodes,
-                    1L);
+                    1L));
 
             sessionPort.save(session);
             UcpCheckoutResponse response = buildCheckoutResponse(session);
@@ -288,7 +292,7 @@ public class UcpCheckoutApplicationService {
         String checkoutId = "chk_" + IdGenerator.ulid();
         Instant expiresAt = now.plus(protocolPolicy.checkoutTtl());
 
-        UcpCheckoutSession session = new UcpCheckoutSession(
+        UcpCheckoutSession session = filterUnappliedVoucherCodes(new UcpCheckoutSession(
                 checkoutId,
                 userId,
                 null,
@@ -305,7 +309,7 @@ public class UcpCheckoutApplicationService {
                 UcpPaymentSanitizer.sanitize(request.payment()),
                 request.fulfillment(),
                 UcpDiscountCodes.from(request.discounts()).orElse(List.of()),
-                1L);
+                1L));
 
         sessionPort.save(session);
         UcpCheckoutResponse response = buildCheckoutResponse(session);
@@ -367,6 +371,7 @@ public class UcpCheckoutApplicationService {
                             : existing.payment(),
                     request.fulfillment() != null ? request.fulfillment() : existing.fulfillment(),
                     UcpDiscountCodes.from(request.discounts()).orElse(existing.voucherCodes()));
+            updated = filterUnappliedVoucherCodes(updated);
 
             boolean saved = sessionPort.updateIfMatches(updated, existing.version(), existing.status());
             if (!saved) {
@@ -457,6 +462,7 @@ public class UcpCheckoutApplicationService {
             }
 
             ValidatedPricing validated = validateItemsAndDeterminePricing(effective.items());
+            effective = filterUnappliedVoucherCodes(effective);
 
             // Reserve a durable 'completing' state before invoking placeHeadless.
             UcpCheckoutSession completing = effective.isCompleting() ? effective : effective.withCompleting(now);
@@ -968,6 +974,30 @@ public class UcpCheckoutApplicationService {
             });
         }
         return quantities;
+    }
+
+    // Drops voucher codes the promotion preview did not apply (for example minimum order
+    // not met or wrong shop) so they cannot poison a later order placement.
+    private UcpCheckoutSession filterUnappliedVoucherCodes(UcpCheckoutSession session) {
+        if (checkoutQuotePort == null || session.voucherCodes().isEmpty()) {
+            return session;
+        }
+        CheckoutQuotePort.Quote quote = quoteCheckout(session);
+        if (quote == null) {
+            return session;
+        }
+        Set<String> applied = quote.appliedDiscounts().stream()
+                .map(CheckoutQuotePort.AppliedDiscount::code)
+                .filter(Objects::nonNull)
+                .map(code -> code.toLowerCase(Locale.ROOT))
+                .collect(Collectors.toSet());
+        List<String> filtered = session.voucherCodes().stream()
+                .filter(code -> applied.contains(code.toLowerCase(Locale.ROOT)))
+                .toList();
+        if (filtered.size() == session.voucherCodes().size()) {
+            return session;
+        }
+        return session.withVoucherCodes(filtered);
     }
 
     private CheckoutQuotePort.Quote quoteCheckout(UcpCheckoutSession session) {

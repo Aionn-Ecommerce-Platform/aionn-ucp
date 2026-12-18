@@ -263,6 +263,27 @@ public record UcpCheckoutSession(
                 version + 1);
     }
 
+    public UcpCheckoutSession withVoucherCodes(List<String> newVoucherCodes) {
+        return new UcpCheckoutSession(
+                id,
+                userId,
+                cartId,
+                status,
+                currency,
+                items,
+                buyer,
+                context,
+                orderId,
+                createdAt,
+                updatedAt,
+                expiresAt,
+                priceSnapshot,
+                payment,
+                fulfillment,
+                newVoucherCodes,
+                version);
+    }
+
     public UcpCheckoutSession withPaymentAndFulfillment(Map<String, Object> newPayment,
             Map<String, Object> newFulfillment, Instant now) {
         return new UcpCheckoutSession(
