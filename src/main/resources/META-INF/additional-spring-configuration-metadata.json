@@ -1,6 +1,12 @@
 {
   "properties": [
     {
+      "name": "aionn.ucp.payment-handler-environment",
+      "type": "java.lang.String",
+      "description": "Payment handler environment advertised in UCP discovery for the Stripe handler (test or live).",
+      "defaultValue": "test"
+    },
+    {
       "name": "security.idempotency.enabled",
       "type": "java.lang.Boolean",
       "description": "Enable shared idempotency handling for state-changing UCP endpoints.",

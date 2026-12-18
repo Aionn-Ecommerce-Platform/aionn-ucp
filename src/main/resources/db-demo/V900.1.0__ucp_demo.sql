@@ -15,7 +15,7 @@ ON CONFLICT (link_id) DO NOTHING;
 INSERT INTO ucp_checkout_sessions
     (id, user_id, cart_id, status, currency, items, buyer, context, order_id,
      created_at, updated_at, expires_at, price_snapshot, payment, fulfillment,
-     voucher_code, version)
+     voucher_codes, version)
 SELECT 'UCPSESS_' || lpad(i::text, 5, '0'),
        'demo-buyer-' || i,
        'CART_DEMO_' || lpad(i::text, 4, '0'),
@@ -31,7 +31,7 @@ SELECT 'UCPSESS_' || lpad(i::text, 5, '0'),
        jsonb_build_object('subtotal', 250000, 'shipping', 30000, 'total', 280000),
        CASE WHEN i % 3 = 0 THEN jsonb_build_object('gateway', 'STRIPE', 'status', 'PAID') END,
        CASE WHEN i % 3 = 0 THEN jsonb_build_object('method', 'STANDARD', 'status', 'DELIVERED') END,
-       CASE WHEN i % 3 = 0 THEN 'SHOP10-001' END,
+       CASE WHEN i % 3 = 0 THEN '["SHOP10-001"]'::jsonb END,
        1
   FROM generate_series(1, 10) AS i
 ON CONFLICT (id) DO NOTHING;

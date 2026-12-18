@@ -13,12 +13,12 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
 
-/**
- * JPA-backed {@link UcpCheckoutSessionPort}. The checkout id is the protocol's idempotency handle, so
- * sessions must survive restarts: a retried {@code complete} on any node must replay the same order, not
- * 404 into a duplicate. Expiry is enforced on non-terminal reads; mutations use their own transaction so the
- * {@code completing} reservation commits before placement and the CAS stays out of the caller's tx.
- */
+
+
+
+
+
+
 @Component
 @Primary
 public class JpaUcpCheckoutSessionAdapter implements UcpCheckoutSessionPort {
@@ -82,7 +82,7 @@ public class JpaUcpCheckoutSessionAdapter implements UcpCheckoutSessionPort {
         return repository.findByOrderId(orderId).map(this::toDomain);
     }
 
-    /** Deletes expired sessions; terminal sessions are retained until the retention cutoff. */
+
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public int evictExpired(Instant retentionCutoff) {
         return repository.deleteExpired(now(), retentionCutoff);
@@ -117,7 +117,7 @@ public class JpaUcpCheckoutSessionAdapter implements UcpCheckoutSessionPort {
                 .priceSnapshot(s.priceSnapshot())
                 .payment(s.payment())
                 .fulfillment(s.fulfillment())
-                .voucherCode(s.voucherCode())
+                .voucherCodes(s.voucherCodes())
                 .version(s.version())
                 .build();
     }
@@ -139,7 +139,7 @@ public class JpaUcpCheckoutSessionAdapter implements UcpCheckoutSessionPort {
                 e.getPriceSnapshot(),
                 e.getPayment(),
                 e.getFulfillment(),
-                e.getVoucherCode(),
+                e.getVoucherCodes(),
                 e.getVersion());
     }
 }

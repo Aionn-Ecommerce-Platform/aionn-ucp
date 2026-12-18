@@ -27,6 +27,7 @@ aionn:
       max-attempts: ${UCP_WEBHOOK_MAX_ATTEMPTS:10}
     signature-private-key: ${UCP_SIGNATURE_PRIVATE_KEY:}
     signature-public-key: ${UCP_SIGNATURE_PUBLIC_KEY:}
+    payment-handler-environment: ${UCP_PAYMENT_HANDLER_ENVIRONMENT:test}
     session-cleanup:
       enabled: ${UCP_SESSION_CLEANUP_ENABLED:true}
       delay-ms: ${UCP_SESSION_CLEANUP_DELAY_MS:3600000}

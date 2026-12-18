@@ -1,0 +1,21 @@
+package com.aionn.ucp.application.port.out.commerce;
+
+public interface PaymentInitiationPort {
+
+    Result initiateStripePayment(String orderId, String userId, String paymentToken, String returnUrl,
+            String idempotencyKey);
+
+    Result syncPayment(String paymentId, String userId);
+
+    void cancelPendingForOrder(String orderId, String reasonCode, String reason);
+
+    record Result(
+            String paymentId,
+            String status,
+            boolean captured,
+            String redirectUrl,
+            String clientSecret,
+            String errorCode,
+            String errorReason) {
+    }
+}

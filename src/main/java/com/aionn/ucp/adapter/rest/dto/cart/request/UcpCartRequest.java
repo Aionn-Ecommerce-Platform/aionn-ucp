@@ -13,5 +13,11 @@ import java.util.Map;
 public record UcpCartRequest(
         @NotEmpty(message = "line_items cannot be empty") @Valid @JsonProperty("line_items") List<UcpLineItemRequest> lineItems,
         @JsonProperty("context") Map<String, Object> context,
-        @JsonProperty("buyer") Map<String, Object> buyer) {
+        @JsonProperty("buyer") Map<String, Object> buyer,
+        @JsonProperty("discounts") Map<String, Object> discounts) {
+
+    public UcpCartRequest(List<UcpLineItemRequest> lineItems, Map<String, Object> context,
+            Map<String, Object> buyer) {
+        this(lineItems, context, buyer, null);
+    }
 }

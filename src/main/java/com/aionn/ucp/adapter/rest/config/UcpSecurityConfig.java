@@ -34,6 +34,7 @@ public class UcpSecurityConfig {
                         .requestMatchers(
                                 "/.well-known/ucp",
                                 "/ucp/v1/catalog/**",
+                                "/ucp/schemas/**",
                                 "/actuator/health",
                                 "/actuator/health/**",
                                 "/actuator/info",

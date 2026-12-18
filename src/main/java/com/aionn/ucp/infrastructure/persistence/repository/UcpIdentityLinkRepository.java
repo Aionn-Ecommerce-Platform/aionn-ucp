@@ -15,12 +15,12 @@ public interface UcpIdentityLinkRepository extends JpaRepository<UcpIdentityLink
 
     Optional<UcpIdentityLinkEntity> findFirstByCustomerId(String customerId);
 
-    /**
-     * Marks the link REVOKED only when a matching active link exists. Atomic — a
-     * concurrent save can't resurrect it between check and write.
-     *
-     * @return rows updated (0 = no such link)
-     */
+
+
+
+
+
+
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
             UPDATE UcpIdentityLinkEntity e

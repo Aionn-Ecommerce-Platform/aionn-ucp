@@ -3,7 +3,7 @@ package com.aionn.ucp.adapter.rest.dto.cart.response;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
-/** Price total entry: subtotal, fulfillment, discount or total. */
+
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record UcpTotalResponse(
         @JsonProperty("type") String type,

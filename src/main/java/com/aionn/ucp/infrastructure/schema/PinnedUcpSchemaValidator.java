@@ -115,6 +115,11 @@ public class PinnedUcpSchemaValidator implements UcpSchemaValidationPort {
     }
 
     @Override
+    public void validateRequest(String schemaUri, JsonNode payload) {
+        validate(schemaUri, payload);
+    }
+
+    @Override
     public void validateErrorResponse(JsonNode errorResponse) {
         validate(ERROR_RESPONSE_SCHEMA_URI, errorResponse);
     }

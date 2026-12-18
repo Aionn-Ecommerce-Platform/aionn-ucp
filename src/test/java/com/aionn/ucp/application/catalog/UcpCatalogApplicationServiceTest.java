@@ -2,7 +2,6 @@ package com.aionn.ucp.application.catalog;
 
 import com.aionn.ucp.application.port.out.commerce.CatalogQueryPort;
 
-import org.mockito.Mockito;
 
 import com.aionn.ucp.adapter.rest.dto.catalog.request.UcpCatalogLookupRequest;
 import com.aionn.ucp.adapter.rest.dto.catalog.response.UcpCatalogLookupResponse;
@@ -114,7 +113,7 @@ class UcpCatalogApplicationServiceTest {
                 assertThat(captor.getValue().query()).isEqualTo("shoes");
                 assertThat(captor.getValue().limit()).isEqualTo(10);
                 // Minor units are interpreted in the store's market currency (VND, 0
-                // fraction digits) — 5000 minor = 5000 major, not the old buggy USD /100.
+                // fraction digits) â€” 5000 minor = 5000 major, not the old buggy USD /100.
                 assertThat(captor.getValue().minPrice()).isEqualByComparingTo("5000");
                 assertThat(captor.getValue().maxPrice()).isEqualByComparingTo("12000");
         }
@@ -278,13 +277,12 @@ class UcpCatalogApplicationServiceTest {
                 verify(catalogQueryPort).search(captor1.capture());
                 assertThat(captor1.getValue().limit()).isEqualTo(100);
 
-                // Limit <= 0 -> clamped to 1
-                service.searchCatalog(new UcpCatalogSearchRequest("test", null,
-                                new UcpPaginationRequestDto(-5, null), null, null, null));
-                ArgumentCaptor<CatalogQueryPort.SearchCriteria> captor2 = ArgumentCaptor
-                                .forClass(CatalogQueryPort.SearchCriteria.class);
-                verify(catalogQueryPort, Mockito.times(2)).search(captor2.capture());
-                assertThat(captor2.getValue().limit()).isEqualTo(1);
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.searchCatalog(
+                                new UcpCatalogSearchRequest("test", null,
+                                                new UcpPaginationRequestDto(-5, null), null, null, null)))
+                                .isInstanceOf(UcpProtocolException.class)
+                                .satisfies(ex -> org.assertj.core.api.Assertions
+                                                .assertThat(((UcpProtocolException) ex).getStatusCode()).isEqualTo(400));
         }
 
         @Test

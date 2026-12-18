@@ -27,12 +27,12 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.HexFormat;
 
-/**
- * Dispatches outbound UCP webhook events, signed so a platform can reject forged or replayed
- * deliveries. When {@code aionn.ucp.webhook-secret} is set it sends {@code X-UCP-Timestamp}
- * (unix seconds) and {@code X-UCP-Signature: t=<ts>,v1=<hmac-sha256-hex>} over
- * {@code "<ts>.<raw-body>"}. Without a secret the headers are omitted (unsigned, dev only).
- */
+
+
+
+
+
+
 @Slf4j
 @Component
 public class RestClientUcpWebhookDispatcher implements UcpWebhookDispatcherPort {
@@ -238,7 +238,7 @@ public class RestClientUcpWebhookDispatcher implements UcpWebhookDispatcherPort 
         }
     }
 
-    /** HMAC-SHA256 over {@code "<timestamp>.<body>"} (Stripe/GitHub convention); the timestamp gives a replay window. */
+
     private String sign(long timestamp, String body) {
         try {
             Mac mac = Mac.getInstance(HMAC_ALGORITHM);

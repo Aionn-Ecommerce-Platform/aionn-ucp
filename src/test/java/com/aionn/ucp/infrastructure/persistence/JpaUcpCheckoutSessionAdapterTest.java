@@ -117,7 +117,7 @@ class JpaUcpCheckoutSessionAdapterTest {
         return new UcpCheckoutSession(id, "user-1", "cart-1", status, "VND", Map.of("sku-1", 1),
                 Map.of("name", "Buyer"), Map.of("ip", "127.0.0.1"), null,
                 NOW, NOW, expiresAt, Map.of("sku-1", 1000L), Map.of("handler", "vnpay"),
-                Map.of("service", "standard"), "SUMMER", 0L);
+                Map.of("service", "standard"), List.of("SUMMER"), 0L);
     }
 
     private static UcpCheckoutSessionEntity entity(String id, String status, Instant expiresAt) {

@@ -10,7 +10,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.Optional;
 
-/** UCP identity links: fail-closed ownership checks and composite platform keys. */
+
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -18,15 +18,15 @@ public class UcpIdentityApplicationService {
 
         private final UcpIdentityLinkPort identityLinkPort;
 
-        /** Caller must own the customer, and an existing binding must not be hijacked. */
+
         public UcpIdentityLinkResponse linkIdentity(UcpIdentityLinkRequest request, String callerUserId) {
                 return linkIdentity(request, callerUserId, null);
         }
 
-        /**
-         * Buyer JWTs act for their own customer id; provisioned platform credentials may link only
-         * subjects under their own platform id.
-         */
+
+
+
+
         public UcpIdentityLinkResponse linkIdentity(UcpIdentityLinkRequest request, String callerUserId,
                         String callerPlatformId) {
                 boolean customerCaller = callerUserId != null && callerUserId.equals(request.customerId());
@@ -55,7 +55,7 @@ public class UcpIdentityApplicationService {
                 return identityLinkPort.saveLink(request);
         }
 
-        /** Maps unauthorized access to 404 so subject existence isn't leaked. */
+
         public UcpIdentityLinkResponse getLink(String platformId, String platformSubject, String callerUserId) {
                 return getLink(platformId, platformSubject, callerUserId, null);
         }

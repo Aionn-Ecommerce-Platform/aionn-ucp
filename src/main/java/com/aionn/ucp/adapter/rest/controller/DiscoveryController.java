@@ -35,9 +35,13 @@ public class DiscoveryController {
 
                 Map<String, Object> services = buildServices(caps, version, endpoint);
                 Map<String, Object> capabilities = buildCapabilities(caps, version);
+                Map<String, Object> paymentHandlers = caps == null
+                        ? Map.of()
+                        : new LinkedHashMap<>(com.aionn.ucp.application.UcpPaymentHandlers.registry(version,
+                                properties.paymentHandlerEnvironment()));
 
                 List<Map<String, Object>> signingKeys = signingPort == null ? List.of() : signingPort.publicJwks();
-                profile = BusinessProfileResponse.of(version, services, capabilities, Map.of(), signingKeys);
+                profile = BusinessProfileResponse.of(version, services, capabilities, paymentHandlers, signingKeys);
                 validator.validate(new ObjectMapper().valueToTree(profile));
         }
 
@@ -75,6 +79,15 @@ public class DiscoveryController {
                 if (caps.checkout()) {
                         capabilities.put("dev.ucp.shopping.checkout",
                                         capabilityEntry(version, schemaUrl(version, "shopping/checkout.json")));
+                        capabilities.put("dev.ucp.shopping.discount",
+                                        capabilityEntry(version, schemaUrl(version, "shopping/discount.json")));
+                        Map<String, Object> paymentAuth = new LinkedHashMap<>();
+                        paymentAuth.put(KEY_VERSION, version);
+                        paymentAuth.put("extends", "dev.ucp.shopping.checkout");
+                        paymentAuth.put("spec", "https://ucp.dev/" + version
+                                        + "/specification/payment/extensions/authentication");
+                        paymentAuth.put(KEY_SCHEMA, schemaUrl(version, "common/payment_authentication.json"));
+                        capabilities.put("dev.ucp.common.payment.authentication", List.of(paymentAuth));
                 }
                 if (caps.catalog()) {
                         capabilities.put("dev.ucp.shopping.catalog.search",

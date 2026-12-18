@@ -7,9 +7,9 @@ import org.springframework.stereotype.Component;
 
 import java.time.Duration;
 
-/**
- * Micrometer-backed implementation of UcpMetricsPort for UCP observability.
- */
+
+
+
 @Component
 public class MicrometerUcpMetricsAdapter implements UcpMetricsPort {
 
@@ -32,6 +32,7 @@ public class MicrometerUcpMetricsAdapter implements UcpMetricsPort {
     public void recordLatency(String capability, String operation, Duration duration) {
         if (duration != null) {
             Timer.builder("ucp.requests.duration")
+                    .publishPercentileHistogram()
                     .tag("capability", capability != null ? capability : DEFAULT_UNKNOWN)
                     .tag("operation", operation != null ? operation : DEFAULT_UNKNOWN)
                     .register(registry)

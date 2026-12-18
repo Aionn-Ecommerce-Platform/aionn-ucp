@@ -25,7 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** Application service for the UCP Order capability (dev.ucp.shopping.order). */
+
 @Service
 public class UcpOrderApplicationService {
 
@@ -148,7 +148,7 @@ public class UcpOrderApplicationService {
         return lineItems;
     }
 
-    /** Bulk-resolve display names for line SKUs; the snapshot port carries only skuIds. */
+
     private Map<String, CatalogQueryPort.ProductView> resolveProductViews(
             OrderSnapshotQueryPort.OrderSnapshot snapshot) {
         if (snapshot.lines() == null || snapshot.lines().isEmpty()) {
@@ -172,7 +172,7 @@ public class UcpOrderApplicationService {
         }
     }
 
-    /** Variant display name first, then product name, then the skuId. */
+
     private String resolveLineTitle(String skuId, CatalogQueryPort.ProductView view) {
         if (view == null) {
             return skuId;
@@ -264,7 +264,7 @@ public class UcpOrderApplicationService {
         return new UcpPostalAddressDto(null, null, null, null, null, null, null, null, null);
     }
 
-    /** First {@code shipping} method's name/title from the session's UCP fulfillment block. */
+
     private String resolveShippingMethodLabel(UcpCheckoutSession session) {
         Map<String, Object> fulfillment = session.fulfillment();
         if (fulfillment == null) {

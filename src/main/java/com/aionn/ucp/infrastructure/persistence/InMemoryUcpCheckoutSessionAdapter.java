@@ -11,12 +11,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * Thread-safe in-memory adapter implementing UcpCheckoutSessionPort.
- * Isolates protocol-session state without introducing unnecessary database
- * tables.
- * Includes bounded-size and TTL-based eviction for expired sessions.
- */
+
+
+
+
+
+
 @Component
 public class InMemoryUcpCheckoutSessionAdapter implements UcpCheckoutSessionPort {
 

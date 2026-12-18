@@ -15,14 +15,15 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
-/**
- * JPA entity persisting a UCP checkout session. Durable counterpart to the
- * in-memory adapter — sessions must survive restarts and be visible across
- * instances so the {@code id} (the protocol's idempotency handle) keeps replaying
- * to the same placed order.
- */
+
+
+
+
+
+
 @Entity
 @Table(name = "ucp_checkout_sessions", indexes = {
         @Index(name = "idx_ucp_checkout_sessions_cart", columnList = "cart_id"),
@@ -89,8 +90,9 @@ public class UcpCheckoutSessionEntity {
     @Column(name = "fulfillment", columnDefinition = "jsonb")
     private Map<String, Object> fulfillment;
 
-    @Column(name = "voucher_code", length = 80)
-    private String voucherCode;
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "voucher_codes", columnDefinition = "jsonb")
+    private List<String> voucherCodes;
 
     @Version
     @Column(name = "version", nullable = false)

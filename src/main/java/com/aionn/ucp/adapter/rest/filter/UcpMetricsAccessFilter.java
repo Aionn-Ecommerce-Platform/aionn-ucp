@@ -16,10 +16,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 
-/**
- * Requires {@code X-Metrics-Token} for the Prometheus actuator endpoint so the
- * scrape surface is not publicly readable.
- */
+
+
+
+
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 10)
 @RequiredArgsConstructor

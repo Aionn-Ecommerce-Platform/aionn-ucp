@@ -65,6 +65,9 @@ public class UcpCatalogApplicationService {
     }
 
     public UcpCatalogSearchResponse searchCatalog(UcpCatalogSearchRequest request) {
+        if (request != null) {
+            validateRequestSchema("https://ucp.dev/schemas/requests/catalog-search.json", request);
+        }
         int limit = protocolPolicy.catalogSearchDefaultLimit();
         int offset = 0;
         if (request != null && request.pagination() != null) {
@@ -119,11 +122,11 @@ public class UcpCatalogApplicationService {
         return CURSOR_PREFIX + offset;
     }
 
-    /**
-     * Decodes an opaque {@code cursor_<offset>} token back to its offset. A missing
-     * or malformed cursor resumes from the first page rather than failing — cursor
-     * is an opaque transport token, not a validation surface.
-     */
+
+
+
+
+
     private static int decodeCursor(String cursor) {
         if (cursor == null || cursor.isBlank() || !cursor.startsWith(CURSOR_PREFIX)) {
             return 0;
@@ -136,6 +139,7 @@ public class UcpCatalogApplicationService {
     }
 
     public UcpCatalogLookupResponse lookupCatalog(UcpCatalogLookupRequest request) {
+        validateRequestSchema("https://ucp.dev/schemas/requests/catalog-lookup.json", request);
         if (request == null || request.ids() == null || request.ids().isEmpty()) {
             throw new UcpProtocolException(400, "invalid_request", "Missing required field: ids", "error", "$.ids");
         }
@@ -169,6 +173,7 @@ public class UcpCatalogApplicationService {
     }
 
     public UcpProductDetailResponse getProduct(UcpProductDetailRequest request) {
+        validateRequestSchema("https://ucp.dev/schemas/requests/catalog-product.json", request);
         if (request == null || request.id() == null || request.id().isBlank()) {
             throw new UcpProtocolException(400, "invalid_request", "Missing required field: id", "error", "$.id");
         }
@@ -403,4 +408,20 @@ public class UcpCatalogApplicationService {
                     "Response schema validation error: " + e.getMessage(), "error", null);
         }
     }
+    private void validateRequestSchema(String schemaUri, Object request) {
+        if (schemaValidator == null || request == null) {
+            return;
+        }
+        try {
+            schemaValidator.validateRequest(schemaUri, objectMapper.valueToTree(request));
+        } catch (RuntimeException ex) {
+            String message = ex.getMessage() == null ? "Request payload is invalid" : ex.getMessage();
+            if (message.length() > 300) {
+                message = message.substring(0, 300);
+            }
+            throw new UcpProtocolException(400, "invalid_request",
+                    "Request failed schema validation: " + message, "error", null);
+        }
+    }
+
 }

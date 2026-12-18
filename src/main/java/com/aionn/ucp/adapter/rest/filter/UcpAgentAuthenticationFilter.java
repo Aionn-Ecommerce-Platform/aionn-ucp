@@ -209,9 +209,9 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
         request.setAttribute(ATTR_PLATFORM_ID, platformId);
     }
 
-    /**
-     * Constant-time lookup so the response doesn't reveal a matching key prefix.
-     */
+
+
+
     private String lookupPlatform(String candidate) {
         String matched = null;
         byte[] cand = candidate.getBytes(StandardCharsets.UTF_8);

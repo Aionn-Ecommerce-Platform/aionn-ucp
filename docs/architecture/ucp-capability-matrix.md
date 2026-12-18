@@ -21,7 +21,7 @@ The Universal Commerce Protocol (UCP) adapter (`aionn-ucp`) is a standalone **in
 
 ## 2. Capability Matrix
 
-UCP discovery (`/.well-known/ucp`) advertises only capabilities that are fully implemented and enabled via configuration (`aionn.ucp.capabilities.*`). Every capability row also requires a nonblank `UCP_REST_ENDPOINT`; when the endpoint is blank, discovery returns no services or capabilities regardless of the flags. The current discovery profile publishes an empty `payment_handlers` map.
+UCP discovery (`/.well-known/ucp`) advertises only capabilities that are fully implemented and enabled via configuration (`aionn.ucp.capabilities.*`). Every capability row and the payment handlers require a nonblank `UCP_REST_ENDPOINT`; when the endpoint is blank, discovery returns no services, capabilities, or payment handlers regardless of the flags. Discovery publishes the Stripe tokenized-card (`vn.id.tuantranpro.api.stripe_tokenizer`) and Cash on Delivery (`vn.id.tuantranpro.api.cod`) payment handlers with spec/schema/config, and advertises the Discount extension (`dev.ucp.shopping.discount`) plus the Payment Authentication extension (`dev.ucp.common.payment.authentication`) when checkout is enabled. All advertised capability and payment-handler schema URLs are authority-bound and checked by `PinnedBusinessProfileValidator` at startup.
 
 ### Core Capabilities
 
@@ -33,6 +33,18 @@ UCP discovery (`/.well-known/ucp`) advertises only capabilities that are fully i
 | **Catalog Search**<br>`dev.ucp.shopping.catalog.search` | `schemas/shopping/catalog_search.json` | `POST /ucp/v1/catalog/search` | `UcpCatalogController`<br>`UcpCatalogApplicationService`<br>`CatalogQueryPort` | `Supported` | `true` (when `aionn.ucp.capabilities.catalog=true`) |
 | **Identity Linking**<br>`dev.ucp.common.identity_linking` | `schemas/common/identity_linking.json` | `POST /ucp/v1/identity/links`<br>`GET /ucp/v1/identity/links/{platformId}/{platformSubject}`<br>`DELETE /ucp/v1/identity/links/{platformId}/{platformSubject}` | `UcpIdentityController`<br>`UcpIdentityApplicationService`<br>`UcpIdentityLinkPort` | `Supported` | `true` (when `aionn.ucp.capabilities.identity-linking=true`) |
 | **Order**<br>`dev.ucp.shopping.order` | `schemas/shopping/order.json` | `GET /ucp/v1/orders/{id}`<br>Outbound order lifecycle webhooks | `UcpOrderController`<br>`UcpOrderApplicationService`<br>`UcpOrderEventListener`<br>`RestClientUcpWebhookDispatcher` | `Supported` | `true` (when `aionn.ucp.capabilities.order=true`) |
+| **Discount**<br>`dev.ucp.shopping.discount` | `schemas/shopping/discount.json` | Cart and Checkout `discounts.codes` / `discounts.applied` (composed with cart/checkout) | `UcpCartApplicationService`<br>`UcpCheckoutApplicationService` + backend cart voucher/`CheckoutQuotePort` | `Supported` | `true` (when `aionn.ucp.capabilities.checkout=true`) |
+
+The Discount extension accepts `discounts.codes` on cart create/update and checkout create/update (up to three unique codes per cart/checkout: one platform, one shop, and one free-shipping voucher). Backend ordering classifies each code from promotion voucher metadata into the corresponding platform/shop/shipping slot before applying it, rejecting unknown codes, duplicate codes, or a second code in the same slot. `codes: []` clears the discount and omitting `codes` leaves it unchanged. Cart responses include `discounts.codes`; checkout responses include `discounts.applied` with per-code applied amounts, a negative `discount` total and a `total` reflecting the previewed discounts per the pinned total schema. Backend `OrderingCheckoutQuoteAdapter` previews vouchers through promotion without consuming them (platform then shop against the remaining goods subtotal, shipping against the shipping fee) and completed checkouts pass the order ID so applied vouchers replay; the placed order remains the authoritative total. Incoming requests are validated against the pinned request schemas that compose cart/checkout with the Discount extension.
+
+### Payment Handler
+
+| Handler | Handler ID / Registry Key | Credential Flow | Discovery Advertisement |
+|---|---|---|---|
+| **Stripe Tokenized Card** | `stripe_tokenizer` / `vn.id.tuantranpro.api.stripe_tokenizer` | Platform acquires a Stripe PaymentMethod token (`pm_...`) from Stripe and submits it in `payment.instruments[].credential`; UCP forwards it once to backend `POST /internal/ucp/payments/initiate`, backend confirms PaymentIntent; 3DS `requires_action` returns `complete_in_progress` + `dev.ucp.common.payment.three_ds_challenge` Action, and Get Checkout syncs via backend to completed/canceled; credentials are redacted from persisted session state and responses. | `true` when `UCP_REST_ENDPOINT` is nonblank; spec/schema served under `/ucp/schemas/stripe-tokenizer.*`; Payment Authentication extension advertised |
+| **Cash on Delivery** | `cod` / `vn.id.tuantranpro.api.cod` | Platform submits a selected instrument with `handler_id: "cod"` and `type: "cash"`; no credential is required; UCP places the order with backend `paymentMethodId=cod`. | `true` when `UCP_REST_ENDPOINT` is nonblank; spec/schema served under `/ucp/schemas/cod.*` |
+
+Any other payment handler ID is rejected with `400 invalid_request`; only handlers advertised in discovery are accepted.
 
 ### Optional Extensions (Unadvertised)
 
@@ -41,7 +53,6 @@ The following extensions exist in UCP specifications but are not advertised by A
 | Extension | Canonical Schema | Implementation | Discovery Advertisement | Note |
 |---|---|---|---|---|
 | **Buyer Consent** | `schemas/shopping/buyer_consent.json` | `Internal only` | `false` | Handled internally by Identity module; not exposed via UCP extension. |
-| **Discount** | `schemas/shopping/discount.json` | `Internal only` | `false` | Promotion vouchers are applied through cart/checkout rather than UCP discount extension. |
 | **Fulfillment** | `schemas/shopping/fulfillment.json` | `Internal only` | `false` | Shipping module manages logistics internally; not exposed as UCP selection. |
 | **Payment Terms** | `schemas/common/payment_terms.json` | `Internal only` | `false` | Internal payment flows only; not exposed as UCP payment terms. |
 | **Location Lookup & Search** | `schemas/common/location_lookup.json`<br>`schemas/common/location_search.json` | `Internal only` | `false` | Standard address management used instead. |
@@ -51,8 +62,10 @@ The following extensions exist in UCP specifications but are not advertised by A
 
 ## 3. Implementation Highlights
 
-- **Cart:** Full CRUD lifecycle, strict IDOR ownership checks, repricing via catalog/pricing ports, minor-unit conversions, offline schema validation.
-- **Checkout:** Ephemeral session coordination (`UcpCheckoutSession`), incomplete session reuse, delegation to `OrderPlacementPort.placeHeadless(...)` for inventory reservation and payment processing.
+- **Cart:** Full CRUD lifecycle, strict IDOR ownership checks, repricing via catalog/pricing ports, minor-unit conversions, Discount extension `discounts.codes` mapping (platform/shop/free-shipping voucher slots), offline request/response schema validation.
+- **Checkout:** Ephemeral session coordination (`UcpCheckoutSession`), Discount extension mapping (up to three codes persisted in `voucher_codes` and forwarded as `voucherCodes`), incomplete session reuse, strict payment handler selection (only advertised Stripe and COD handlers), delegation to `OrderPlacementPort.placeHeadless(...)` plus internal Stripe token payment confirmation before completion, Payment Authentication response validation, and payment credential redaction before persistence.
+- **Payment:** Stripe tokenized-card handler using Stripe test/live credentials from the backend payment module, plus Cash on Delivery; only opaque `pm_...` tokens are accepted for Stripe; PaymentCaptured event approves the order; 3DS challenge uses the `dev.ucp.common.payment.three_ds_challenge` Action and Get Checkout sync; failed/uncaptured payments return `payment_failed` or cancel the checkout when sync reports failure.
+- **Inbound validation:** Canonical request schemas under `src/main/resources/ucp/2026-08-25/requests/` validate checkout create/update/complete, cart create/update, and catalog search/lookup/product payloads; violations map to `400 invalid_request`.
 - **Catalog:** Filtered pagination, minor-unit price range queries, batch SKU lookup, variant availability mapping.
 - **Authentication:** Buyer JWT (`UcpBuyerAuthenticationFilter` via backend `/internal/ucp/auth/me`), agent API key (`AgentCredentialPort` → `agent_identities`, hashed key/status/expiry) and provisioned platform keys. Agent keys act as their owner; platform keys must resolve a subject through a durable identity link (`X-UCP-Subject`) or remain an isolated platform guest.
 - **Authorization:** `UcpScopePolicy` (with `403 insufficient_scope`; legacy permission names accepted and `scope:basic` expanding to read-only access) is enforced for **agent API keys only**. Provisioned platform keys bypass this policy and are bounded by their configured platform/identity link; buyer JWTs use resource ownership checks and admin/staff role rejection for checkout completion.

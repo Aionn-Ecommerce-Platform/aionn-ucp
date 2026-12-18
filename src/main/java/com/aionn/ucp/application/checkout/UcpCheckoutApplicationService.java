@@ -3,9 +3,12 @@ package com.aionn.ucp.application.checkout;
 import com.aionn.ucp.application.port.out.commerce.CatalogQueryPort;
 import com.aionn.ucp.application.port.out.commerce.PricingQueryPort;
 import com.aionn.ucp.application.port.out.commerce.CartOperationsPort;
+import com.aionn.ucp.application.UcpDiscountCodes;
+import com.aionn.ucp.application.UcpPaymentHandlers;
 import com.aionn.ucp.application.port.out.commerce.CheckoutQuotePort;
 import com.aionn.ucp.application.port.out.commerce.OrderPlacementPort;
 import com.aionn.ucp.application.port.out.commerce.AddressLookupPort;
+import com.aionn.ucp.application.port.out.commerce.PaymentInitiationPort;
 
 import java.util.stream.Collectors;
 
@@ -48,6 +51,17 @@ public class UcpCheckoutApplicationService {
     private static final String PATH_LINE_ITEMS = "$.line_items";
     private static final String PATH_ID = "$.id";
     private static final String PATH_STATUS = "$.status";
+    private static final String PATH_PAYMENT = "$.payment";
+    private static final String THREE_DS_ACTION = "dev.ucp.common.payment.three_ds_challenge";
+    private static final String CHECKOUT_CREATE_SCHEMA = "https://ucp.dev/schemas/requests/checkout-create.json";
+    private static final String CHECKOUT_UPDATE_SCHEMA = "https://ucp.dev/schemas/requests/checkout-update.json";
+    private static final String CHECKOUT_COMPLETE_SCHEMA = "https://ucp.dev/schemas/requests/checkout-complete.json";
+    private static final String PAYMENT_AUTH_SCHEMA_URI = UcpProtocolConstants.SCHEMA_PREFIX
+            + "common/payment_authentication.json#/$defs/dev.ucp.shopping.checkout";
+    private static final String INTERNAL_PAYMENT_ID = "_ucp_payment_id";
+    private static final String INTERNAL_ACTION_URL = "_ucp_action_url";
+    private static final String INTERNAL_ACTION_ID = "_ucp_action_id";
+    private static final String INTERNAL_INSTRUMENT_ID = "_ucp_instrument_id";
 
     private final UcpCheckoutSessionPort sessionPort;
     private final CartOperationsPort cartPort;
@@ -59,6 +73,7 @@ public class UcpCheckoutApplicationService {
     private final Clock clock;
     private final AddressLookupPort addressLookupPort;
     private final CheckoutQuotePort checkoutQuotePort;
+    private final PaymentInitiationPort paymentInitiationPort;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private static final int STRIPE_COUNT = 256;
     private static final int MAX_LINE_ITEMS = 100;
@@ -75,7 +90,7 @@ public class UcpCheckoutApplicationService {
             UcpProtocolPolicy protocolPolicy,
             Clock clock) {
         this(sessionPort, cartPort, pricingPort, catalogQueryPort, orderPlacementPort, schemaValidator,
-                protocolPolicy, clock, null, null);
+                protocolPolicy, clock, null, null, null);
     }
 
     public UcpCheckoutApplicationService(
@@ -89,7 +104,22 @@ public class UcpCheckoutApplicationService {
             Clock clock,
             AddressLookupPort addressLookupPort) {
         this(sessionPort, cartPort, pricingPort, catalogQueryPort, orderPlacementPort, schemaValidator,
-                protocolPolicy, clock, addressLookupPort, null);
+                protocolPolicy, clock, addressLookupPort, null, null);
+    }
+
+    public UcpCheckoutApplicationService(
+            UcpCheckoutSessionPort sessionPort,
+            CartOperationsPort cartPort,
+            PricingQueryPort pricingPort,
+            CatalogQueryPort catalogQueryPort,
+            OrderPlacementPort orderPlacementPort,
+            UcpSchemaValidationPort schemaValidator,
+            UcpProtocolPolicy protocolPolicy,
+            Clock clock,
+            AddressLookupPort addressLookupPort,
+            CheckoutQuotePort checkoutQuotePort) {
+        this(sessionPort, cartPort, pricingPort, catalogQueryPort, orderPlacementPort, schemaValidator,
+                protocolPolicy, clock, addressLookupPort, checkoutQuotePort, null);
     }
 
     @Autowired
@@ -103,7 +133,8 @@ public class UcpCheckoutApplicationService {
             UcpProtocolPolicy protocolPolicy,
             Clock clock,
             @Autowired(required = false) AddressLookupPort addressLookupPort,
-            @Autowired(required = false) CheckoutQuotePort checkoutQuotePort) {
+            @Autowired(required = false) CheckoutQuotePort checkoutQuotePort,
+            @Autowired(required = false) PaymentInitiationPort paymentInitiationPort) {
         this.sessionPort = sessionPort;
         this.cartPort = cartPort;
         this.pricingPort = pricingPort;
@@ -114,6 +145,7 @@ public class UcpCheckoutApplicationService {
         this.clock = clock;
         this.addressLookupPort = addressLookupPort;
         this.checkoutQuotePort = checkoutQuotePort;
+        this.paymentInitiationPort = paymentInitiationPort;
         for (int i = 0; i < STRIPE_COUNT; i++) {
             sessionStripes[i] = new Object();
             cartStripes[i] = new Object();
@@ -135,6 +167,7 @@ public class UcpCheckoutApplicationService {
             throw new UcpProtocolException(400, "invalid_request", "Checkout request must not be null",
                     SEVERITY_ERROR, PATH_LINE_ITEMS);
         }
+        validateRequestSchema(CHECKOUT_CREATE_SCHEMA, request);
 
         Instant now = clock.instant();
         String userId = resolveUserId(authenticatedUserId);
@@ -172,10 +205,11 @@ public class UcpCheckoutApplicationService {
                 UcpCheckoutSession session = existingSession.get();
                 verifyOwnership(session.userId(), authenticatedUserId, PATH_CART_ID);
                 ValidatedPricing validated = validateItemsAndDeterminePricing(cart.items());
-                String voucherCode = resolveVoucherCode(request, cart);
+                List<String> voucherCodes = resolveDiscountCodes(request, cart.voucherCodes());
                 UcpCheckoutSession updated = session.withUpdatedItems(cart.items(), request.buyer(), request.context(),
-                        validated.currency(), now, validated.priceSnapshot(), request.payment(), request.fulfillment(),
-                        voucherCode);
+                        validated.currency(), now, validated.priceSnapshot(),
+                        UcpPaymentSanitizer.sanitize(request.payment()), request.fulfillment(),
+                        voucherCodes);
                 boolean saved = sessionPort.updateIfMatches(updated, session.version(), session.status());
                 if (!saved) {
                     throw new UcpProtocolException(409, "conflict",
@@ -189,7 +223,7 @@ public class UcpCheckoutApplicationService {
             ValidatedPricing validated = validateItemsAndDeterminePricing(cart.items());
             String checkoutId = "chk_" + IdGenerator.ulid();
             Instant expiresAt = now.plus(protocolPolicy.checkoutTtl());
-            String voucherCode = resolveVoucherCode(request, cart);
+            List<String> voucherCodes = resolveDiscountCodes(request, cart.voucherCodes());
 
             UcpCheckoutSession session = new UcpCheckoutSession(
                     checkoutId,
@@ -205,9 +239,9 @@ public class UcpCheckoutApplicationService {
                     now,
                     expiresAt,
                     validated.priceSnapshot(),
-                    request.payment(),
+                    UcpPaymentSanitizer.sanitize(request.payment()),
                     request.fulfillment(),
-                    voucherCode,
+                    voucherCodes,
                     1L);
 
             sessionPort.save(session);
@@ -243,9 +277,9 @@ public class UcpCheckoutApplicationService {
                 now,
                 expiresAt,
                 validated.priceSnapshot(),
-                request.payment(),
+                UcpPaymentSanitizer.sanitize(request.payment()),
                 request.fulfillment(),
-                request.voucherCode(),
+                UcpDiscountCodes.from(request.discounts()).orElse(List.of()),
                 1L);
 
         sessionPort.save(session);
@@ -259,6 +293,9 @@ public class UcpCheckoutApplicationService {
                 .orElseThrow(() -> new UcpProtocolException(404, CODE_CHECKOUT_NOT_FOUND,
                         MSG_CHECKOUT_NOT_FOUND + checkoutId, SEVERITY_ERROR, PATH_ID));
         verifyOwnership(session.userId(), authenticatedUserId, PATH_ID);
+        if (session.isCompleteInProgress()) {
+            session = refreshPendingPayment(session, clock.instant());
+        }
 
         UcpCheckoutResponse response = buildCheckoutResponse(session);
         validateResponseSchema(response);
@@ -274,12 +311,18 @@ public class UcpCheckoutApplicationService {
                             MSG_CHECKOUT_NOT_FOUND + checkoutId, SEVERITY_ERROR, PATH_ID));
             verifyOwnership(existing.userId(), authenticatedUserId, PATH_ID);
 
-            if (existing.isCompleted() || existing.isCanceled() || existing.isCompleting() || existing.isExpired(now)) {
+            if (existing.isCompleted() || existing.isCanceled() || existing.isCompleting()
+                    || existing.isCompleteInProgress() || existing.isExpired(now)) {
                 throw new UcpProtocolException(400, "invalid_state",
                         "Cannot update checkout session in status: " + existing.status(), SEVERITY_ERROR, PATH_STATUS);
             }
 
-            if (request == null || request.lineItems() == null || request.lineItems().isEmpty()) {
+            if (request == null) {
+                throw new UcpProtocolException(400, "invalid_request", "Checkout must contain at least one line item",
+                        SEVERITY_ERROR, PATH_LINE_ITEMS);
+            }
+            validateRequestSchema(CHECKOUT_UPDATE_SCHEMA, request);
+            if (request.lineItems() == null || request.lineItems().isEmpty()) {
                 throw new UcpProtocolException(400, "invalid_request", "Checkout must contain at least one line item",
                         SEVERITY_ERROR, PATH_LINE_ITEMS);
             }
@@ -294,9 +337,11 @@ public class UcpCheckoutApplicationService {
                     validated.currency(),
                     now,
                     validated.priceSnapshot(),
-                    request.payment() != null ? request.payment() : existing.payment(),
+                    request.payment() != null
+                            ? UcpPaymentSanitizer.sanitize(request.payment())
+                            : existing.payment(),
                     request.fulfillment() != null ? request.fulfillment() : existing.fulfillment(),
-                    request.voucherCode() != null ? request.voucherCode() : existing.voucherCode());
+                    UcpDiscountCodes.from(request.discounts()).orElse(existing.voucherCodes()));
 
             boolean saved = sessionPort.updateIfMatches(updated, existing.version(), existing.status());
             if (!saved) {
@@ -329,14 +374,53 @@ public class UcpCheckoutApplicationService {
                 return response;
             }
 
+            if (existing.isCompleteInProgress()) {
+                UcpCheckoutSession refreshed = refreshPendingPayment(existing, now);
+                if (refreshed.isCompleted()) {
+                    UcpCheckoutResponse response = buildCheckoutResponse(refreshed);
+                    validateResponseSchema(response);
+                    return response;
+                }
+                if (refreshed.isCanceled()) {
+                    throw new UcpProtocolException(402, "payment_failed",
+                            "Payment authentication failed", SEVERITY_ERROR, PATH_PAYMENT);
+                }
+                UcpCheckoutResponse response = buildCheckoutResponse(refreshed);
+                validateResponseSchema(response);
+                return response;
+            }
+
             if (existing.isCanceled() || existing.isExpired(now)) {
                 throw new UcpProtocolException(400, "invalid_state",
                         "Cannot complete checkout session in status: " + existing.status(), SEVERITY_ERROR,
                         PATH_STATUS);
             }
+            if (request == null) {
+                throw new UcpProtocolException(400, "payment_required",
+                        "Complete Checkout requires a payment instrument", SEVERITY_ERROR, PATH_PAYMENT);
+            }
+            validateRequestSchema(CHECKOUT_COMPLETE_SCHEMA, request);
 
             // Persist supplied fields before reserving the completing transition so the order matches.
             UcpCheckoutSession effective = mergeCompleteRequest(existing, request, now);
+
+            Map<String, Object> executionPayment = request.payment();
+            Map<String, Object> selectedInstrument = UcpPaymentSanitizer.selectInstrument(executionPayment);
+            String selectedHandlerId = selectedInstrument == null ? null : str(selectedInstrument.get("handler_id"));
+            boolean stripeFlow = UcpPaymentHandlers.isStripeHandler(selectedHandlerId);
+            boolean codFlow = UcpPaymentHandlers.isCodHandler(selectedHandlerId);
+            if (selectedInstrument == null || selectedHandlerId == null || (!stripeFlow && !codFlow)) {
+                throw new UcpProtocolException(400, selectedInstrument == null ? "payment_required" : "invalid_request",
+                        selectedInstrument == null
+                                ? "Complete Checkout requires a selected payment instrument"
+                                : "Unsupported payment handler: " + selectedHandlerId,
+                        SEVERITY_ERROR, PATH_PAYMENT);
+            }
+            String stripeToken = stripeFlow ? extractStripeToken(selectedInstrument) : null;
+            if (stripeFlow && paymentInitiationPort == null) {
+                throw new UcpProtocolException(503, "payment_unavailable",
+                        "Stripe token payment is not configured", SEVERITY_ERROR, PATH_PAYMENT);
+            }
 
             ValidatedPricing validated = validateItemsAndDeterminePricing(effective.items());
 
@@ -360,20 +444,29 @@ public class UcpCheckoutApplicationService {
                     .map(e -> new OrderPlacementPort.PlaceCommand.Line(e.getKey(), e.getValue()))
                     .toList();
 
-            String paymentMethodId = resolvePaymentMethodId(completing);
+            String paymentMethodId = stripeFlow
+                    ? UcpPaymentHandlers.STRIPE_HANDLER_ID
+                    : UcpPaymentHandlers.COD_HANDLER_ID;
             OrderPlacementPort.PlaceCommand.ShippingAddress shippingAddress = resolveShippingAddress(completing);
 
+            List<String> voucherCodes = completing.voucherCodes();
             OrderPlacementPort.PlaceCommand command = new OrderPlacementPort.PlaceCommand(
                     completing.userId(),
                     orderLines,
-                    completing.voucherCode(),
+                    voucherCodes.size() == 1 ? voucherCodes.get(0) : null,
                     paymentMethodId,
                     completing.currency(),
                     shippingAddress,
-                    checkoutId);
+                    checkoutId,
+                    voucherCodes);
 
-            OrderPlacementPort.PlacedOrder placedOrder = orderPlacementPort.placeHeadless(command);
-
+            OrderPlacementPort.PlacedOrder placedOrder;
+            try {
+                placedOrder = orderPlacementPort.placeHeadless(command);
+            } catch (RuntimeException ex) {
+                revertCompleting(completing, now);
+                throw ex;
+            }
             Map<String, Long> completedPriceSnapshot = placedOrder.linePrices() != null
                     && !placedOrder.linePrices().isEmpty()
                             ? placedOrder.linePrices().entrySet().stream()
@@ -383,6 +476,77 @@ public class UcpCheckoutApplicationService {
                                             (k1, k2) -> k1,
                                             LinkedHashMap::new))
                             : validated.priceSnapshot();
+
+            if (stripeFlow) {
+                String returnUrl = paymentReturnUrl(placedOrder.orderId());
+                PaymentInitiationPort.Result paymentResult;
+                try {
+                    paymentResult = paymentInitiationPort.initiateStripePayment(
+                            placedOrder.orderId(), completing.userId(), stripeToken, returnUrl, checkoutId);
+                } catch (RuntimeException ex) {
+                    revertCompleting(completing, now);
+                    throw ex;
+                }
+                if (paymentResult == null || !paymentResult.captured()) {
+                    String paymentStatus = paymentResult == null ? null : paymentResult.status();
+                    boolean failed = paymentResult == null
+                            || "FAILED".equalsIgnoreCase(paymentStatus)
+                            || "CANCELED".equalsIgnoreCase(paymentStatus)
+                            || "REFUNDED".equalsIgnoreCase(paymentStatus);
+                    if (!failed && paymentResult.redirectUrl() != null
+                            && !paymentResult.redirectUrl().isBlank()) {
+                        Map<String, Object> paymentWithAction = new LinkedHashMap<>();
+                        Map<String, Object> safePayment = UcpPaymentSanitizer.sanitize(completing.payment());
+                        if (safePayment != null) {
+                            paymentWithAction.putAll(safePayment);
+                        }
+                        String instrumentId = selectedInstrument == null ? null : str(selectedInstrument.get("id"));
+                        paymentWithAction.put(INTERNAL_PAYMENT_ID, paymentResult.paymentId());
+                        paymentWithAction.put(INTERNAL_ACTION_URL, paymentResult.redirectUrl());
+                        paymentWithAction.put(INTERNAL_ACTION_ID, "three_ds_" + paymentResult.paymentId());
+                        paymentWithAction.put(INTERNAL_INSTRUMENT_ID,
+                                instrumentId == null || instrumentId.isBlank() ? "stripe_card" : instrumentId);
+                        UcpCheckoutSession pending = completing.withPaymentAction(
+                                placedOrder.orderId(), paymentWithAction, now);
+                        boolean savedPending = sessionPort.updateIfMatches(
+                                pending, completing.version(), completing.status());
+                        if (!savedPending) {
+                            Optional<UcpCheckoutSession> latest = sessionPort.findById(checkoutId);
+                            if (latest.isPresent() && (latest.get().isCompleted()
+                                    || latest.get().isCompleteInProgress())) {
+                                UcpCheckoutResponse response = buildCheckoutResponse(latest.get());
+                                validateResponseSchema(response);
+                                return response;
+                            }
+                            throw new UcpProtocolException(409, "conflict",
+                                    "Checkout session was modified concurrently", SEVERITY_ERROR, PATH_STATUS);
+                        }
+                        UcpCheckoutResponse response = buildCheckoutResponse(pending);
+                        validateResponseSchema(response);
+                        return response;
+                    }
+                    if (paymentResult == null || !failed) {
+                        cancelPendingPaymentBestEffort(placedOrder.orderId());
+                    }
+                    UcpCheckoutSession canceled = completing.withCanceledForOrder(
+                            placedOrder.orderId(), now, completing.priceSnapshot());
+                    boolean canceledSaved = sessionPort.updateIfMatches(
+                            canceled, completing.version(), completing.status());
+                    if (!canceledSaved) {
+                        Optional<UcpCheckoutSession> latest = sessionPort.findById(checkoutId);
+                        if (latest.isPresent() && latest.get().isCompleted()) {
+                            UcpCheckoutResponse response = buildCheckoutResponse(latest.get());
+                            validateResponseSchema(response);
+                            return response;
+                        }
+                    }
+                    String reason = paymentResult != null && paymentResult.errorReason() != null
+                            && !paymentResult.errorReason().isBlank()
+                                    ? paymentResult.errorReason()
+                                    : "Payment was not completed";
+                    throw new UcpProtocolException(402, "payment_failed", reason, SEVERITY_ERROR, PATH_PAYMENT);
+                }
+            }
 
             UcpCheckoutSession completed = completing.withCompleted(placedOrder.orderId(), now, completedPriceSnapshot);
             boolean saved = sessionPort.updateIfMatches(completed, completing.version(), completing.status());
@@ -417,7 +581,7 @@ public class UcpCheckoutApplicationService {
                             MSG_CHECKOUT_NOT_FOUND + checkoutId, SEVERITY_ERROR, PATH_ID));
             verifyOwnership(existing.userId(), authenticatedUserId, PATH_ID);
 
-            if (existing.isCompleted() || existing.isCompleting()) {
+            if (existing.isCompleted() || existing.isCompleting() || existing.isCompleteInProgress()) {
                 throw new UcpProtocolException(400, "invalid_state", "Cannot cancel completed checkout session",
                         SEVERITY_ERROR, PATH_STATUS);
             }
@@ -459,20 +623,16 @@ public class UcpCheckoutApplicationService {
         }
     }
 
-    /**
-     * Merges supplied Complete Checkout fields; absent fields keep stored values. The version is kept
-     * because withCompleting bumps it in the same CAS write.
-     */
+
+
+
+
     private UcpCheckoutSession mergeCompleteRequest(UcpCheckoutSession existing, UcpCheckoutRequest request,
             Instant now) {
         if (request == null) {
             return existing;
         }
-        boolean hasUpdates = request.payment() != null
-                || request.fulfillment() != null
-                || request.buyer() != null
-                || request.context() != null
-                || request.voucherCode() != null;
+        boolean hasUpdates = request.payment() != null;
         if (!hasUpdates) {
             return existing;
         }
@@ -483,72 +643,56 @@ public class UcpCheckoutApplicationService {
                 existing.status(),
                 existing.currency(),
                 existing.items(),
-                request.buyer() != null ? request.buyer() : existing.buyer(),
-                request.context() != null ? request.context() : existing.context(),
+                existing.buyer(),
+                existing.context(),
                 existing.orderId(),
                 existing.createdAt(),
                 now,
                 existing.expiresAt(),
                 existing.priceSnapshot(),
-                request.payment() != null ? request.payment() : existing.payment(),
-                request.fulfillment() != null ? request.fulfillment() : existing.fulfillment(),
-                request.voucherCode() != null ? request.voucherCode() : existing.voucherCode(),
+                request.payment() != null
+                        ? UcpPaymentSanitizer.sanitize(request.payment())
+                        : existing.payment(),
+                existing.fulfillment(),
+                existing.voucherCodes(),
                 existing.version());
     }
 
-    private String resolveVoucherCode(UcpCheckoutRequest request,
-            CartOperationsPort.CartSnapshot cart) {
-        if (request.voucherCode() != null && !request.voucherCode().isBlank()) {
-            return request.voucherCode().trim();
-        }
-        return cart != null ? cart.voucherCode() : null;
+    private List<String> resolveDiscountCodes(UcpCheckoutRequest request, List<String> fallbackCodes) {
+        return UcpDiscountCodes.from(request == null ? null : request.discounts())
+                .orElseGet(() -> fallbackCodes == null ? List.of() : List.copyOf(fallbackCodes));
     }
 
-    /**
-     * Resolves the payment method from the session's UCP payment block: the selected instrument's
-     * {@code handler_id}, falling back to COD when none is supplied.
-     */
-    private String resolvePaymentMethodId(UcpCheckoutSession session) {
-        Map<String, Object> payment = session.payment();
-        if (payment == null) {
-            return "cod";
+    private String extractStripeToken(Map<String, Object> instrument) {
+        Object credentialObj = instrument.get("credential");
+        if (!(credentialObj instanceof Map<?, ?> credentialValues)) {
+            throw new UcpProtocolException(400, "invalid_request",
+                    "Selected Stripe instrument requires a credential",
+                    SEVERITY_ERROR, "$.payment.instruments");
         }
-        Object instrumentsObj = payment.get("instruments");
-        if (!(instrumentsObj instanceof List<?> instruments) || instruments.isEmpty()) {
-            return "cod";
+        Map<String, Object> credential = stringKeyedMap(credentialValues);
+        String type = str(credential.get("type"));
+        if (type != null && !"stripe_payment_method".equals(type)) {
+            throw new UcpProtocolException(400, "invalid_request",
+                    "Unsupported Stripe credential type",
+                    SEVERITY_ERROR, "$.payment.instruments");
         }
-        Map<String, Object> selected = null;
-        for (Object o : instruments) {
-            if (o instanceof Map<?, ?> values) {
-                Map<String, Object> instrument = stringKeyedMap(values);
-                Object sel = instrument.get("selected");
-                if (Boolean.TRUE.equals(sel)) {
-                    selected = instrument;
-                    break;
-                }
-                if (selected == null) {
-                    selected = instrument;
-                }
-            }
+        String token = str(credential.get("token"));
+        if (token == null) {
+            token = str(credential.get("id"));
         }
-        if (selected == null) {
-            return "cod";
+        if (token == null || !token.startsWith("pm_") || token.length() > 255) {
+            throw new UcpProtocolException(400, "invalid_request",
+                    "Invalid Stripe payment method token",
+                    SEVERITY_ERROR, "$.payment.instruments");
         }
-        Object handlerId = selected.get("handler_id");
-        if (handlerId instanceof String s && !s.isBlank()) {
-            return s.trim();
-        }
-        Object type = selected.get("type");
-        if (type instanceof String s && !s.isBlank()) {
-            return s.trim();
-        }
-        return "cod";
+        return token;
     }
 
-    /**
-     * Resolves the destination from the first shipping method's {@code selected_destination_id},
-     * falling back to its first destination. Returns null when no address was supplied.
-     */
+
+
+
+
     private OrderPlacementPort.PlaceCommand.ShippingAddress resolveShippingAddress(UcpCheckoutSession session) {
         Map<String, Object> fulfillment = session.fulfillment();
         if (fulfillment == null) {
@@ -788,11 +932,12 @@ public class UcpCheckoutApplicationService {
                 .map(entry -> new CheckoutQuotePort.Line(entry.getKey(), entry.getValue()))
                 .toList();
         try {
+            List<String> voucherCodes = session.voucherCodes();
             CheckoutQuotePort.Quote quote = checkoutQuotePort.quote(new CheckoutQuotePort.QuoteRequest(
                     session.userId(),
                     quoteLines,
                     session.currency(),
-                    session.voucherCode(),
+                    voucherCodes.size() == 1 ? voucherCodes.get(0) : null,
                     new CheckoutQuotePort.ShippingAddress(
                             destination.addressId(),
                             destination.contactName(),
@@ -801,7 +946,9 @@ public class UcpCheckoutApplicationService {
                             destination.wardCode(),
                             destination.districtCode(),
                             destination.provinceCode(),
-                            destination.countryCode())));
+                            destination.countryCode()),
+                    voucherCodes,
+                    session.orderId()));
             if (quote == null || quote.currency() == null
                     || !quote.currency().equals(session.currency())
                     || quote.subtotalMinor() <= 0) {
@@ -883,7 +1030,7 @@ public class UcpCheckoutApplicationService {
         List<UcpTotalResponse> checkoutTotals = new ArrayList<>();
         checkoutTotals.add(UcpTotalResponse.subtotal(calculatedSubtotal));
         if (discountMinor > 0) {
-            checkoutTotals.add(UcpTotalResponse.discount(discountMinor));
+            checkoutTotals.add(UcpTotalResponse.discount(-discountMinor));
         }
         if (shippingMinor > 0) {
             checkoutTotals.add(UcpTotalResponse.fulfillment(shippingMinor, "Shipping"));
@@ -894,11 +1041,61 @@ public class UcpCheckoutApplicationService {
                 UcpLinkResponse.termsOfService(protocolPolicy.storefrontBaseUrl()),
                 UcpLinkResponse.privacyPolicy(protocolPolicy.storefrontBaseUrl()));
 
-        UcpOrderConfirmationResponse orderConfirmation = session.orderId() != null
+        UcpOrderConfirmationResponse orderConfirmation = session.isCompleted() && session.orderId() != null
                 ? UcpOrderConfirmationResponse.of(session.orderId(), protocolPolicy.storefrontBaseUrl())
                 : null;
 
         UcpResponseMetadata ucpMetadata = UcpResponseMetadata.checkoutSuccess(UcpProtocolConstants.VERSION);
+
+        Map<String, List<Map<String, Object>>> actions = null;
+        String continueUrl = null;
+        if (session.isCompleteInProgress()) {
+            String actionUrl = internalValue(session.payment(), INTERNAL_ACTION_URL);
+            String actionId = internalValue(session.payment(), INTERNAL_ACTION_ID);
+            String instrumentId = internalValue(session.payment(), INTERNAL_INSTRUMENT_ID);
+            if (actionUrl != null && actionId != null) {
+                Map<String, Object> config = new LinkedHashMap<>();
+                config.put("payment_instrument_id",
+                        instrumentId == null || instrumentId.isBlank() ? "stripe_card" : instrumentId);
+                config.put("url", actionUrl);
+                Map<String, Object> instance = new LinkedHashMap<>();
+                instance.put("id", actionId);
+                instance.put("config", config);
+                actions = new LinkedHashMap<>();
+                actions.put(THREE_DS_ACTION, List.of(instance));
+                continueUrl = actionUrl;
+            }
+        }
+
+        Map<String, Object> discounts = null;
+        List<String> voucherCodes = session.voucherCodes();
+        List<CheckoutQuotePort.AppliedDiscount> quoteDiscounts = quote == null || quote.appliedDiscounts() == null
+                ? List.of()
+                : quote.appliedDiscounts();
+        if (!voucherCodes.isEmpty() || discountMinor > 0 || !quoteDiscounts.isEmpty()) {
+            List<Map<String, Object>> applied = new ArrayList<>();
+            if (!quoteDiscounts.isEmpty()) {
+                for (CheckoutQuotePort.AppliedDiscount appliedDiscount : quoteDiscounts) {
+                    Map<String, Object> entry = new LinkedHashMap<>();
+                    if (appliedDiscount.code() != null) {
+                        entry.put("code", appliedDiscount.code());
+                    }
+                    entry.put("title", appliedDiscount.freeShipping() ? "Free shipping" : "Discount");
+                    entry.put("amount", appliedDiscount.amountMinor());
+                    applied.add(entry);
+                }
+            } else if (discountMinor > 0) {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                if (voucherCodes.size() == 1) {
+                    entry.put("code", voucherCodes.get(0));
+                }
+                entry.put("title", "Discount");
+                entry.put("amount", discountMinor);
+                applied.add(entry);
+            }
+            discounts = new LinkedHashMap<>();
+            discounts.put("applied", applied);
+        }
 
         return new UcpCheckoutResponse(
                 ucpMetadata,
@@ -910,11 +1107,106 @@ public class UcpCheckoutApplicationService {
                 links,
                 session.buyer(),
                 session.context(),
-                session.payment(),
+                UcpPaymentSanitizer.sanitize(session.payment()),
                 session.fulfillment(),
                 orderConfirmation,
                 session.expiresAt() != null ? session.expiresAt().toString() : null,
-                null);
+                null,
+                discounts,
+                actions,
+                continueUrl);
+    }
+
+    private UcpCheckoutSession refreshPendingPayment(UcpCheckoutSession session, Instant now) {
+        String paymentId = internalValue(session.payment(), INTERNAL_PAYMENT_ID);
+        if (paymentId == null || paymentInitiationPort == null) {
+            return session;
+        }
+        PaymentInitiationPort.Result result;
+        try {
+            result = paymentInitiationPort.syncPayment(paymentId, session.userId());
+        } catch (RuntimeException ex) {
+            return session;
+        }
+        if (result == null) {
+            return session;
+        }
+        boolean paid = result.captured() || "PAID".equalsIgnoreCase(result.status());
+        if (paid) {
+            UcpCheckoutSession completed = session.withCompleted(
+                    session.orderId(), now, session.priceSnapshot());
+            if (sessionPort.updateIfMatches(completed, session.version(), session.status())) {
+                return completed;
+            }
+            return sessionPort.findById(session.id()).orElse(completed);
+        }
+        boolean failed = "FAILED".equalsIgnoreCase(result.status())
+                || "CANCELED".equalsIgnoreCase(result.status())
+                || "REFUNDED".equalsIgnoreCase(result.status());
+        if (failed) {
+            UcpCheckoutSession canceled = session.withCanceled(now, session.priceSnapshot());
+            if (sessionPort.updateIfMatches(canceled, session.version(), session.status())) {
+                return canceled;
+            }
+            return sessionPort.findById(session.id()).orElse(canceled);
+        }
+        return session;
+    }
+
+    private void revertCompleting(UcpCheckoutSession completing, Instant now) {
+        if (!completing.isCompleting()) {
+            return;
+        }
+        try {
+            sessionPort.updateIfMatches(completing.withIncomplete(now), completing.version(), completing.status());
+        } catch (RuntimeException ignored) {
+            // Best-effort recovery; a failed placement leaves no completed order and the
+            // session can still expire or be retried.
+        }
+    }
+
+    private void cancelPendingPaymentBestEffort(String orderId) {
+        if (paymentInitiationPort == null) {
+            return;
+        }
+        try {
+            paymentInitiationPort.cancelPendingForOrder(orderId, "PAYMENT_FAILED",
+                    "Payment authentication could not be presented");
+        } catch (RuntimeException ignored) {
+            // The backend payment failure listener or auto-cancel worker reconciles the order.
+        }
+    }
+
+    private String paymentReturnUrl(String orderId) {
+        String base = protocolPolicy.storefrontBaseUrl();
+        if (base == null || base.isBlank()) {
+            base = "https://aionn.vn";
+        }
+        return base.replaceAll("/+$", "") + "/payments/return?orderId=" + orderId;
+    }
+
+    private static String internalValue(Map<String, Object> payment, String key) {
+        if (payment == null) {
+            return null;
+        }
+        Object value = payment.get(key);
+        return value instanceof String s && !s.isBlank() ? s : null;
+    }
+
+    private void validateRequestSchema(String schemaUri, Object request) {
+        if (schemaValidator == null) {
+            return;
+        }
+        try {
+            schemaValidator.validateRequest(schemaUri, objectMapper.valueToTree(request));
+        } catch (RuntimeException ex) {
+            String message = ex.getMessage() == null ? "Request payload is invalid" : ex.getMessage();
+            if (message.length() > 300) {
+                message = message.substring(0, 300);
+            }
+            throw new UcpProtocolException(400, "invalid_request",
+                    "Request failed schema validation: " + message, SEVERITY_ERROR, null);
+        }
     }
 
     private void validateResponseSchema(UcpCheckoutResponse response) {
@@ -922,7 +1214,12 @@ public class UcpCheckoutApplicationService {
             return;
         }
         try {
-            schemaValidator.validate(UcpProtocolConstants.CHECKOUT_SCHEMA_URI, objectMapper.valueToTree(response));
+            schemaValidator.validate(
+                    UcpProtocolConstants.SCHEMA_PREFIX + "shopping/discount.json#/$defs/dev.ucp.shopping.checkout",
+                    objectMapper.valueToTree(response));
+            if (response.actions() != null) {
+                schemaValidator.validate(PAYMENT_AUTH_SCHEMA_URI, objectMapper.valueToTree(response));
+            }
         } catch (UcpProtocolException e) {
             throw e;
         } catch (Exception e) {

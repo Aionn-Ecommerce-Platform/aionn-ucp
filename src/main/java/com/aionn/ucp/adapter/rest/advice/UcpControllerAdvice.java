@@ -20,6 +20,8 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @RestControllerAdvice(basePackages = "com.aionn.ucp.adapter.rest")
@@ -141,6 +143,46 @@ public class UcpControllerAdvice {
 
                 return ResponseEntity
                                 .status(HttpStatus.NOT_FOUND)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .body(response);
+        }
+
+        @ExceptionHandler(RestClientResponseException.class)
+        public ResponseEntity<UcpErrorResponse> handleBackendResponseError(RestClientResponseException ex) {
+                int status = ex.getStatusCode().value();
+                log.warn("UCP backend call failed with status {}", status);
+                if (status == HttpStatus.NOT_FOUND.value()) {
+                        return backendError(HttpStatus.NOT_FOUND, "not_found",
+                                        "A referenced commerce resource was not found",
+                                        UcpMessage.SEVERITY_UNRECOVERABLE);
+                }
+                if (status == HttpStatus.CONFLICT.value()) {
+                        return backendError(HttpStatus.CONFLICT, "conflict",
+                                        "The request conflicted with the current commerce state; reload and retry",
+                                        UcpMessage.SEVERITY_RECOVERABLE);
+                }
+                if (status >= 400 && status < 500) {
+                        return backendError(HttpStatus.BAD_REQUEST, CODE_INVALID_REQUEST,
+                                        "The commerce backend rejected the request",
+                                        UcpMessage.SEVERITY_UNRECOVERABLE);
+                }
+                return backendError(HttpStatus.SERVICE_UNAVAILABLE, "service_unavailable",
+                                "The commerce backend is temporarily unavailable; retry the request",
+                                UcpMessage.SEVERITY_RECOVERABLE);
+        }
+
+        @ExceptionHandler(ResourceAccessException.class)
+        public ResponseEntity<UcpErrorResponse> handleBackendUnreachable(ResourceAccessException ex) {
+                log.warn("UCP backend is unreachable: {}", ex.getMessage());
+                return backendError(HttpStatus.SERVICE_UNAVAILABLE, "service_unavailable",
+                                "The commerce backend could not be reached; retry the request",
+                                UcpMessage.SEVERITY_RECOVERABLE);
+        }
+
+        private ResponseEntity<UcpErrorResponse> backendError(HttpStatus status, String code, String message,
+                        String severity) {
+                UcpErrorResponse response = UcpErrorResponse.of(version, code, message, severity);
+                return ResponseEntity.status(status)
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .body(response);
         }

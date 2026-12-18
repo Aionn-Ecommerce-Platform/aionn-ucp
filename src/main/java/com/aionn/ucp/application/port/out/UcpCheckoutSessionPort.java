@@ -4,9 +4,8 @@ import com.aionn.ucp.domain.model.UcpCheckoutSession;
 
 import java.util.Optional;
 
-/**
- * Output port for managing UCP Checkout Sessions.
- */
+
+// Output port for managing UCP Checkout Sessions.
 public interface UcpCheckoutSessionPort {
 
     UcpCheckoutSession save(UcpCheckoutSession session);
@@ -15,7 +14,7 @@ public interface UcpCheckoutSessionPort {
 
     Optional<UcpCheckoutSession> findIncompleteByCartId(String cartId);
 
-    /** Order correlation survives checkout expiry so later lifecycle webhooks still reach the agent. */
+    // Order correlation survives checkout expiry so later lifecycle webhooks still reach the agent.
     Optional<UcpCheckoutSession> findByOrderId(String orderId);
 
     boolean updateIfMatches(UcpCheckoutSession session, long expectedVersion, String expectedStatus);

@@ -25,7 +25,49 @@ public record UcpCheckoutResponse(
                 @JsonProperty("fulfillment") Map<String, Object> fulfillment,
                 @JsonProperty("order") UcpOrderConfirmationResponse order,
                 @JsonProperty("expires_at") String expiresAt,
-                @JsonProperty("messages") List<UcpMessage> messages) {
+                @JsonProperty("messages") List<UcpMessage> messages,
+                @JsonProperty("discounts") Map<String, Object> discounts,
+                @JsonProperty("actions") Map<String, List<Map<String, Object>>> actions,
+                @JsonProperty("continue_url") String continueUrl) {
+
+        public UcpCheckoutResponse(
+                        UcpResponseMetadata ucp,
+                        String id,
+                        String status,
+                        String currency,
+                        List<UcpLineItemResponse> lineItems,
+                        List<UcpTotalResponse> totals,
+                        List<UcpLinkResponse> links,
+                        Map<String, Object> buyer,
+                        Map<String, Object> context,
+                        Map<String, Object> payment,
+                        Map<String, Object> fulfillment,
+                        UcpOrderConfirmationResponse order,
+                        String expiresAt,
+                        List<UcpMessage> messages,
+                        Map<String, Object> discounts) {
+                this(ucp, id, status, currency, lineItems, totals, links, buyer, context, payment, fulfillment, order,
+                        expiresAt, messages, discounts, null, null);
+        }
+
+        public UcpCheckoutResponse(
+                        UcpResponseMetadata ucp,
+                        String id,
+                        String status,
+                        String currency,
+                        List<UcpLineItemResponse> lineItems,
+                        List<UcpTotalResponse> totals,
+                        List<UcpLinkResponse> links,
+                        Map<String, Object> buyer,
+                        Map<String, Object> context,
+                        Map<String, Object> payment,
+                        Map<String, Object> fulfillment,
+                        UcpOrderConfirmationResponse order,
+                        String expiresAt,
+                        List<UcpMessage> messages) {
+                this(ucp, id, status, currency, lineItems, totals, links, buyer, context, payment, fulfillment, order,
+                        expiresAt, messages, null, null, null);
+        }
 
         public UcpCheckoutResponse(
                         UcpResponseMetadata ucp,
@@ -41,6 +83,6 @@ public record UcpCheckoutResponse(
                         String expiresAt,
                         List<UcpMessage> messages) {
                 this(ucp, id, status, currency, lineItems, totals, links, buyer, context, null, null, order,
-                        expiresAt, messages);
+                        expiresAt, messages, null, null, null);
         }
 }

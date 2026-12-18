@@ -18,7 +18,7 @@ public record UcpCheckoutRequest(
                 @JsonProperty("context") Map<String, Object> context,
                 @JsonProperty("payment") Map<String, Object> payment,
                 @JsonProperty("fulfillment") Map<String, Object> fulfillment,
-                @JsonProperty("voucher_code") String voucherCode) {
+                @JsonProperty("discounts") Map<String, Object> discounts) {
 
         public UcpCheckoutRequest(
                         String cartId,

@@ -12,17 +12,17 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.Instant;
 
-/**
- * Resolves the owning Aionn customer for a UCP request.
- *
- * <p>Buyer JWTs and agent credentials carry the customer directly (agent keys
- * authenticate as their owner). Provisioned platform credentials stand for the
- * platform itself, so they may only act for a customer through a durable
- * identity link; a {@code X-UCP-Subject} header names the platform subject and
- * the platform id always comes from the authenticated credential. A platform
- * credential without a subject keeps the isolated guest principal so existing
- * platform-owned resources stay reachable.</p>
- */
+
+
+
+
+
+
+
+
+
+
+
 @Component
 @RequiredArgsConstructor
 public class UcpCallerResolver {
@@ -30,7 +30,7 @@ public class UcpCallerResolver {
     private final UcpIdentityLinkPort identityLinkPort;
     private final Clock clock;
 
-    /** Returns the customer id, or {@code null} when the request is unauthenticated. */
+
     public String resolveUserId(Authentication authentication, HttpServletRequest request) {
         if (authentication == null || !authentication.isAuthenticated()
                 || "anonymousUser".equals(authentication.getPrincipal())) {

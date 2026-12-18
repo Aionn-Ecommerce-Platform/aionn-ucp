@@ -20,7 +20,7 @@ import java.util.Collections;
 import java.util.Optional;
 import java.util.UUID;
 
-/** JPA-backed {@link UcpIdentityLinkPort}; links are a trust boundary, so they must be durable. */
+
 @Component
 @Primary
 public class JpaUcpIdentityLinkAdapter implements UcpIdentityLinkPort {
@@ -37,11 +37,11 @@ public class JpaUcpIdentityLinkAdapter implements UcpIdentityLinkPort {
         this.transactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
-    /**
-     * Upsert in its own committed transaction. If a concurrent insert wins the gap, the unique
-     * constraint rolls this attempt back and the retry sees the winner's row; retrying in the same
-     * transaction would fail as rollback-only.
-     */
+
+
+
+
+
     @Override
     public UcpIdentityLinkResponse saveLink(UcpIdentityLinkRequest request) {
         try {

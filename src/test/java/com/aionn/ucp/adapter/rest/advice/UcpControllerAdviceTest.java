@@ -11,14 +11,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.aionn.ucp.adapter.rest.dto.response.UcpErrorResponse;
 import com.aionn.ucp.domain.exception.UcpProtocolException;
 import com.aionn.ucp.infrastructure.config.UcpProperties;
+import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 class UcpControllerAdviceTest {
@@ -146,6 +150,71 @@ class UcpControllerAdviceTest {
         assertThat(response.getBody().messages()).hasSize(1);
         assertThat(response.getBody().messages().get(0).code()).isEqualTo("invalid_request");
         assertThat(response.getBody().messages().get(0).content()).isEqualTo("Request validation failed");
+    }
+
+    @Test
+    void translatesBackendRejectionWithoutLeakingResponseBody() {
+        RestClientResponseException ex = new RestClientResponseException(
+                "backend failure", 422, "Unprocessable Content", HttpHeaders.EMPTY,
+                "{\"message\":\"Sensitive backend internal detail\"}".getBytes(StandardCharsets.UTF_8),
+                StandardCharsets.UTF_8);
+
+        ResponseEntity<UcpErrorResponse> response = advice.handleBackendResponseError(ex);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().messages().get(0).code()).isEqualTo("invalid_request");
+        assertThat(response.getBody().messages().get(0).content())
+                .doesNotContain("Sensitive")
+                .doesNotContain("backend internal")
+                .isEqualTo("The commerce backend rejected the request");
+    }
+
+    @Test
+    void translatesBackendConflictAsRecoverableConflict() {
+        RestClientResponseException ex = new RestClientResponseException(
+                "conflict", 409, "Conflict", HttpHeaders.EMPTY, new byte[0], StandardCharsets.UTF_8);
+
+        ResponseEntity<UcpErrorResponse> response = advice.handleBackendResponseError(ex);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(response.getBody().messages().get(0).code()).isEqualTo("conflict");
+        assertThat(response.getBody().messages().get(0).severity()).isEqualTo("recoverable");
+    }
+
+    @Test
+    void translatesBackendNotFound() {
+        RestClientResponseException ex = new RestClientResponseException(
+                "missing", 404, "Not Found", HttpHeaders.EMPTY, new byte[0], StandardCharsets.UTF_8);
+
+        ResponseEntity<UcpErrorResponse> response = advice.handleBackendResponseError(ex);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody().messages().get(0).code()).isEqualTo("not_found");
+    }
+
+    @Test
+    void translatesBackendServerFailureAsServiceUnavailable() {
+        RestClientResponseException ex = new RestClientResponseException(
+                "error", 500, "Internal Server Error", HttpHeaders.EMPTY, new byte[0], StandardCharsets.UTF_8);
+
+        ResponseEntity<UcpErrorResponse> response = advice.handleBackendResponseError(ex);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(response.getBody().messages().get(0).code()).isEqualTo("service_unavailable");
+        assertThat(response.getBody().messages().get(0).severity()).isEqualTo("recoverable");
+    }
+
+    @Test
+    void translatesBackendUnreachableAsServiceUnavailable() {
+        ResourceAccessException ex = new ResourceAccessException("connect timed out to internal-host");
+
+        ResponseEntity<UcpErrorResponse> response = advice.handleBackendUnreachable(ex);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(response.getBody().messages().get(0).code()).isEqualTo("service_unavailable");
+        assertThat(response.getBody().messages().get(0).content())
+                .doesNotContain("internal-host")
+                .isEqualTo("The commerce backend could not be reached; retry the request");
     }
 
     @Test

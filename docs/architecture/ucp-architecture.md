@@ -41,12 +41,25 @@ those decisions; it does not transfer business-rule ownership to the agent.
 
 A payment handler is a specification that connects platform, business, and any
 handler-specific participant; it is not one universal Aionn-to-PSP API. The
-current adapter advertises an empty `payment_handlers` map in discovery and does
-not implement handler-specific opaque instrument acquisition or tokenization.
-Checkout completion only extracts a handler/type identifier from the submitted
-`payment.instruments` entry and passes it to the backend as `paymentMethodId`;
-the `payment` module remains responsible for all payment processing through
-Aionn's backend PSP integration.
+adapter advertises two authority-bound handlers:
+
+- **Stripe tokenized card** (`vn.id.tuantranpro.api.stripe_tokenizer`, schema
+  at `https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json`).
+  Platforms acquire a Stripe PaymentMethod token (`pm_...`) from Stripe and
+  submit it in `payment.instruments[].credential`; the adapter validates the
+  selected instrument, forwards the token once to the backend internal payment
+  API (`POST /internal/ucp/payments/initiate`), and never stores or echoes the
+  credential.
+- **Cash on Delivery** (`vn.id.tuantranpro.api.cod`, schema at
+  `https://api.tuantranpro.id.vn/ucp/schemas/cod.json`). The platform submits a
+  selected instrument with `handler_id: "cod"` and `type: "cash"`; no
+  credential is required and the adapter places the order with backend
+  `paymentMethodId=cod`.
+
+Aionn's backend payment module confirms a Stripe PaymentIntent and owns all
+authorization, capture, refund, and payment state. Any handler other than the
+two advertised handlers is rejected with `400 invalid_request`; unsupported
+payment handlers remain unadvertised.
 
 ## 2. Repository structure
 
@@ -196,8 +209,18 @@ sequenceDiagram
 Runtime response validation never fetches remote schemas:
 `PinnedUcpSchemaValidator` resolves only the pinned classpath bundle with
 `https://ucp.dev/schemas/` authority binding and rejects path traversal.
-Inbound request validation is DTO/Bean Validation, not canonical schema
-validation. Outbound webhooks and optional HTTP Message Signatures use the
+Inbound requests are validated against the canonical operation schemas derived
+from the pinned `ucp_request` annotations
+(`requests/checkout-create.json`, `checkout-update.json`,
+`checkout-complete.json`, `cart-create.json`, `cart-update.json`,
+`catalog-search.json`, `catalog-lookup.json`, `catalog-product.json`) before
+any business logic runs; failures map to `400 invalid_request`. DTO binding and
+Bean Validation still apply, and the selected Stripe instrument additionally
+requires a `stripe_payment_method` credential with a `pm_...` token. The Stripe
+credential schema is published at the handler schema URL and checked for token
+shape and handler identity before forwarding. Identity-linking calls continue to
+use DTO binding and Bean Validation because the pinned spec does not define a
+canonical identity-link response payload schema. Outbound webhooks use the
 configured Ed25519/HMAC signing material, and webhook URLs are checked against
 SSRF rules (no loopback, IPv4/IPv6 private or unique-local, link-local, or
 metadata destinations).
@@ -236,12 +259,18 @@ sequenceDiagram
     U->>U: Recalculate authoritative checkout snapshot
     U-->>P: Updated checkout
 
-    P->>U: Complete checkout (optional buyer/payment/fulfillment fields)
-    U->>U: Resolve selected payment handler and shipping destination
+    P->>U: Complete checkout (Stripe token or COD + Idempotency-Key)
+    U->>U: Resolve selected advertised handler and extract opaque Stripe token (if Stripe)
+    U->>U: Resolve shipping destination
     U->>O: Place headless order with paymentMethodId and checkoutId idempotency key
-    O->>O: Coordinate pricing, stock, payment and order state
+    O->>O: Coordinate pricing, stock, voucher slots and pending order state
     O-->>U: Order reference
-    U->>U: Persist completed checkout session with order reference
+    U->>C: POST /internal/ucp/payments/initiate { orderId, userId, paymentToken, gateway=STRIPE }
+    C->>Pay: Stripe PaymentIntent confirm with pm_ token
+    Pay-->>C: PAID (payment captured)
+    C->>O: PaymentCaptured event approves order
+    O-->>C: Order approved
+    U->>U: Persist completed checkout session with safe payment metadata only
     U-->>P: Completed checkout and order confirmation
     O->>E: Durable order/payment/shipment lifecycle events
     E-->>U: Order lifecycle events
@@ -253,18 +282,54 @@ existing `OrderPlacementPort` delegates to ordering's headless placement flow,
 which already coordinates catalog pricing, stock, promotion, payment, and order
 state. UCP must not independently reserve stock or authorize payment and then
 also invoke that orchestration, because doing so would duplicate side effects.
+Discount codes from the Discount extension (`discounts.codes`) travel with the
+checkout session and are forwarded as `voucherCodes`; ordering classifies them
+from promotion voucher metadata into the platform, shop, and free-shipping
+voucher slots (one each per order) before applying them. Checkout quotes
+preview those voucher discounts through promotion without consuming them
+(platform then shop against the remaining goods subtotal, shipping against the
+shipping fee) and return per-code `appliedDiscounts`, so UCP checkout totals and
+`discounts.applied` reflect the expected discounts before completion; the
+placed order remains the authoritative total.
 
-During `complete`, UCP inspects the `payment.instruments` list in the stored
-checkout request (preferring `selected=true`, otherwise the first entry) and
-reads `handler_id`, then `type`, falling back to `cod`. It resolves the selected
-shipping destination, reserves the session in `completing` state with a
-compare-and-set update, then calls `OrderPlacementPort.placeHeadless(...)` with
-the checkout ID as the idempotency key. `PlaceCommand` carries only
-`paymentMethodId`; no opaque instrument or credential field is handed to the
-backend through this path. On success it stores the order ID and moves the
-session to `completed`; replaying `complete` returns the stored completed
-session. The commerce payment/order modules own authorization, capture,
-cancellation, refund, pricing and stock semantics.
+During `complete`, UCP inspects the `payment.instruments` list (preferring
+`selected=true`, otherwise the first entry) and accepts only handler IDs
+advertised in discovery:
+
+- **Stripe** (`stripe_tokenizer` / `vn.id.tuantranpro.api.stripe_tokenizer`)
+  extracts the opaque `credential.token` (`pm_...`), places the headless order
+  with the handler ID as `paymentMethodId`, then calls the backend internal
+  payment endpoint with the token, return URL, and checkout ID. The backend
+  confirms a Stripe PaymentIntent; a captured payment publishes
+  `PaymentCaptured`, which approves the order through the existing ordering
+  flow. The handler uses the UCP Payment Authentication extension
+  (`dev.ucp.common.payment.authentication`). When Stripe returns
+  `requires_action` with a hosted challenge URL, UCP persists the checkout as
+  `complete_in_progress` with a `dev.ucp.common.payment.three_ds_challenge`
+  Action (`config.payment_instrument_id`, `config.url`) and `continue_url`. The
+  platform presents the challenge surface, then reads Get Checkout; UCP syncs
+  the pending payment with the backend internal sync endpoint and advances to
+  `completed` when the PaymentIntent is captured or `canceled` when
+  authentication fails. A declined or failed payment marks the checkout
+  `canceled` and returns UCP `payment_failed`; backend `PaymentFailed` cancels
+  the order and releases stock and vouchers. An uncaptured payment without a
+  challenge URL triggers internal pending-payment cancellation before the same
+  `payment_failed` response. If placing the order fails (for example an invalid
+  voucher or unavailable item), UCP reverts the session to `incomplete` for
+  correction/retry and maps backend 4xx failures to UCP client errors while
+  reporting backend outages as recoverable `503 service_unavailable`. Device
+  data collection is not emitted because the Stripe test/live PaymentIntent
+  confirmation used here does not require a separate browser collection
+  surface.
+- **Cash on Delivery** (`cod` / `vn.id.tuantranpro.api.cod`) requires no
+  credential and places the order with `paymentMethodId=cod`.
+
+Any other handler ID is rejected with `400 invalid_request` before an order is
+placed. Checkout responses that carry Payment Authentication actions are
+validated against the pinned composed `common/payment_authentication.json`
+schema in addition to the Discount-composed checkout schema. The commerce
+payment/order modules remain the authority for capture, cancellation, refund,
+pricing, and stock semantics.
 
 ## 6. Ownership boundaries
 
@@ -275,7 +340,7 @@ cancellation, refund, pricing and stock semantics.
 | Available and reserved stock | `inventory` | Request reservation/commit/release |
 | Voucher and discount rules | `promotion` | Expose negotiated discount extension |
 | Shipment and rate truth | `shipping` | Expose fulfillment choices and lifecycle |
-| Payment and refund truth | `payment` | Pass selected handler/type as `paymentMethodId`; opaque instrument handoff is not implemented yet |
+| Payment and refund truth | `payment` | Validate Stripe token instrument, forward to backend internal payment API; backend owns Stripe PaymentIntent confirmation and refund |
 | User, address and OAuth consent | `identity` | Implement identity-linking protocol boundary |
 | Customer communications | `notification` | Trigger through internal events |
 | Negotiated capabilities | `ucp` | Own negotiation result and protocol context |
@@ -301,12 +366,7 @@ Persist only state required for correctness, auditing, retries, or protocol
 reconstruction. Product, stock, payment, and order state remains in its owning
 module.
 
-The current adapter stores the submitted UCP `payment` map in the checkout
-session JSONB column without stripping nested credential fields, and the
-selected handler/type identifier is passed to the backend as `paymentMethodId`.
-Integrators must not submit raw card data, tokens, or other secrets in the
-`payment` block until field sanitization/redaction is implemented. Raw
-credentials must never appear in logs, traces, or integration events.
+The session stores only display-safe payment metadata (`id`, `handler_id`, `type`, `selected`, `billing_address`, `display`); `credential` and nested token/secret fields are stripped before persistence and never echoed in responses or logs. Integrators still must not submit raw card data or PAN in the UCP payload; only opaque Stripe PaymentMethod tokens are accepted by the advertised handler.
 
 Fetched platform profiles and schemas are pinned resources rather than
 unbounded source-of-truth tables. Runtime validation is performed offline
@@ -366,13 +426,17 @@ compatibility project rather than silently following `latest` or a branch.
 
 Runtime validation uses the Java JSON Schema validator with an offline resolver
 over the pinned classpath assets (authority-bound to `https://ucp.dev/schemas/`).
-It validates outgoing catalog, cart, checkout, and order responses plus the
-startup discovery profile. Inbound requests use DTO binding and Bean Validation
-rather than the canonical schema validator, and identity-link responses are
-returned from the identity service without schema validation.
+It validates outgoing catalog, cart, checkout (through the composed Discount
+extension schema), and order responses, inbound canonical operation request
+payloads, and the startup discovery profile. The profile validator also enforces
+UCP authority binding: every declared capability and payment-handler `schema`
+URL must be `https` without userinfo and its host's reversed labels must be a
+label-aligned prefix of the entity's reverse-domain name. The pinned spec does
+not define a standalone identity-link response payload schema, so identity
+linking keeps DTO/Bean Validation only.
 `PinnedUcpContractBundleTest` verifies bundle provenance and checksums, while
 `PinnedUcpSchemaValidatorTest` and `PinnedBusinessProfileValidatorTest` cover
-schema and discovery validation.
+schema, request, and discovery/authority validation.
 
 ## 10. Verification strategy
 
@@ -429,9 +493,10 @@ flowchart LR
 ```
 
 The coupling that remains is the versioned internal HTTP contract. Keep the
-request/response DTOs aligned with the backend ports, validate the outbound
-payloads that use `UcpSchemaValidationPort` against the pinned UCP schemas,
-continue inbound DTO/Bean Validation, and keep transport concerns out of the
-domain model so future contract changes stay localized. Operational health is
-exposed at `/actuator/health` and `/actuator/health/readiness`; Prometheus
-metrics are protected by `UCP_METRICS_TOKEN`.
+request/response DTOs aligned with the backend ports, keep outbound payloads and
+inbound requests validated through `UcpSchemaValidationPort` against the pinned
+UCP schemas, retain handler credential checks for Stripe tokens, and keep
+transport concerns out of the domain model so future contract changes stay
+localized. Operational health is exposed at `/actuator/health` and
+`/actuator/health/readiness`; Prometheus metrics are protected by
+`UCP_METRICS_TOKEN`.

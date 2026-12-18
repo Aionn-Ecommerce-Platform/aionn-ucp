@@ -12,11 +12,11 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.Duration;
 
-/**
- * Reclaims expired UCP checkout session rows. Completed/cancelled sessions are retained for
- * {@code retention-days} so order webhooks and idempotent replays still resolve. ShedLock keeps it
- * to one instance.
- */
+
+
+
+
+
 @Slf4j
 @Component
 @RequiredArgsConstructor
