@@ -47,7 +47,11 @@ class UcpScopePolicyTest {
         assertThat(UcpScopePolicy.requiredScopesForMcpTool("create_cart"))
                 .contains("ucp.cart.write", "WRITE_CART");
         assertThat(UcpScopePolicy.requiredScopesForMcpTool("create_checkout"))
-                .contains("ucp.cart.write", "WRITE_CART");
+                .contains("ucp.checkout.write", "WRITE_CART");
+        assertThat(UcpScopePolicy.allows(Set.of("ucp.cart.write"),
+                UcpScopePolicy.requiredScopesForMcpTool("create_checkout"))).isFalse();
+        assertThat(UcpScopePolicy.allows(Set.of("ucp.checkout.write"),
+                UcpScopePolicy.requiredScopesForMcpTool("create_checkout"))).isTrue();
         assertThat(UcpScopePolicy.requiredScopesForMcpTool("get_checkout"))
                 .contains("ucp.checkout.read", "READ_CART");
         assertThat(UcpScopePolicy.requiredScopesForMcpTool("complete_checkout"))

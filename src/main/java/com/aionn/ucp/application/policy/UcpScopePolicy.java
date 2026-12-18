@@ -39,9 +39,10 @@ public final class UcpScopePolicy {
         return switch (toolName) {
             case "search_catalog", "lookup_catalog", "get_product" -> CATALOG_SCOPES;
             case "get_cart" -> Set.of(CART_READ, "READ_CART");
-            case "create_cart", "update_cart", "cancel_cart",
-                    "create_checkout", "update_checkout", "cancel_checkout" ->
+            case "create_cart", "update_cart", "cancel_cart" ->
                 Set.of(CART_WRITE, "WRITE_CART");
+            case "create_checkout", "update_checkout", "cancel_checkout" ->
+                Set.of(CHECKOUT_WRITE, "WRITE_CART");
             case "get_checkout" -> Set.of(CHECKOUT_READ, "READ_CART");
             case "complete_checkout" -> Set.of(CHECKOUT_COMPLETE, "PLACE_ORDERS");
             case "get_order" -> Set.of(ORDER_READ, "READ_ORDERS");

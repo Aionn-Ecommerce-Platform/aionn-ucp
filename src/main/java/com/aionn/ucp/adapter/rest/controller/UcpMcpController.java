@@ -44,14 +44,18 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 public class UcpMcpController {
 
     private static final String DEFAULT_PROTOCOL_VERSION = "2025-06-18";
+    private static final Set<String> SUPPORTED_PROTOCOL_VERSIONS = Set.of(
+            "2024-11-05", "2025-03-26", "2025-06-18");
     private static final String SERVER_NAME = "aionn-ucp";
     private static final String SERVER_VERSION = "1.0.0";
     private static final String INSTRUCTIONS = String.join(" ",
             "Aionn Commerce UCP MCP server (storefront https://tuantranpro.id.vn).",
             "Authenticate with header X-UCP-Api-Key; the key acts as its owner account.",
-            "Buyer defaults: first_name Tuan, last_name Tran, email trananhtuan2005dh@gmail.com,",
-            "phone_number 0968068337, address street_address '74A Tran Bach Dang',",
-            "address_locality 'Phuc Xa', address_region 'Ha Noi', address_country 'VN', postal_code '100000'.",
+            "Buyer and shipping details are not stored on the server: pass buyer (first_name, last_name,",
+            "email, phone_number) and fulfillment shipping destination in create_checkout arguments;",
+            "ask the user if any required receiver detail is missing. Vietnamese addresses need a ward and",
+            "province that resolve in the address database (for example address_locality 'Phuc Xa',",
+            "address_region 'Ha Noi', address_country 'VN').",
             "Payment handlers: vnpay (handler_id 'vnpay', type 'bank', no credential) -> complete_checkout",
             "returns status 'complete_in_progress' with continue_url; show continue_url to the user to pay in",
             "a browser, wait for confirmation, then poll get_checkout until 'completed' or 'canceled'.",
@@ -123,11 +127,16 @@ public class UcpMcpController {
     }
 
     private JsonNode processMessage(JsonNode message, Authentication authentication, HttpServletRequest request) {
-        if (message == null || !message.isObject() || !message.has("jsonrpc")) {
+        if (message == null || !message.isObject() || !message.has("jsonrpc")
+                || !message.get("jsonrpc").isTextual() || !"2.0".equals(message.get("jsonrpc").asText())) {
             return errorNode(NullNode.getInstance(), -32600, "Invalid Request");
         }
         JsonNode id = message.get("id");
-        boolean notification = id == null || id.isNull();
+        if (id != null && (id.isNull() || (!id.isTextual() && !id.isNumber()))) {
+            // JSON-RPC 2.0 forbids explicit null and non-string/number ids.
+            return errorNode(NullNode.getInstance(), -32600, "Invalid Request");
+        }
+        boolean notification = id == null;
         JsonNode methodNode = message.get("method");
         if (methodNode == null || !methodNode.isTextual()) {
             return notification ? null : errorNode(id, -32600, "Invalid Request");
@@ -165,8 +174,11 @@ public class UcpMcpController {
         String requestedVersion = params.path("protocolVersion").isTextual()
                 ? params.path("protocolVersion").asText()
                 : DEFAULT_PROTOCOL_VERSION;
+        String negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.contains(requestedVersion)
+                ? requestedVersion
+                : DEFAULT_PROTOCOL_VERSION;
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("protocolVersion", requestedVersion.isBlank() ? DEFAULT_PROTOCOL_VERSION : requestedVersion);
+        result.put("protocolVersion", negotiatedVersion);
         result.put("capabilities", Map.of("tools", Map.of("listChanged", false)));
         result.put("serverInfo", Map.of("name", SERVER_NAME, "version", SERVER_VERSION));
         result.put("instructions", INSTRUCTIONS);
@@ -183,8 +195,8 @@ public class UcpMcpController {
             throw new JsonRpcException(-32602, "Unknown tool: " + toolName);
         }
         Map<String, Object> arguments = toArguments(params.get("arguments"));
-        String userId = callerResolver.resolveUserId(authentication, request);
         try {
+            String userId = callerResolver.resolveUserId(authentication, request);
             authorizeTool(toolName, userId, request);
             Object result = executeTool(toolName, arguments, userId);
             return successResult(result);

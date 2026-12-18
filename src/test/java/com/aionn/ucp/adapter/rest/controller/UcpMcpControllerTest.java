@@ -94,7 +94,8 @@ class UcpMcpControllerTest {
         assertThat(response.at("/result/protocolVersion").asText()).isEqualTo("2025-03-26");
         assertThat(response.at("/result/capabilities/tools/listChanged").asBoolean()).isFalse();
         assertThat(response.at("/result/serverInfo/name").asText()).isEqualTo("aionn-ucp");
-        assertThat(response.at("/result/instructions").asText()).contains("vnpay").contains("stripe_tokenizer");
+        assertThat(response.at("/result/instructions").asText()).contains("vnpay").contains("stripe_tokenizer")
+                .doesNotContain("trananhtuan2005dh@gmail.com").doesNotContain("0968068337");
     }
 
     @Test
@@ -219,6 +220,26 @@ class UcpMcpControllerTest {
 
         JsonNode methodNotFound = post("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"unknown/method\"}");
         assertThat(methodNotFound.at("/error/code").asInt()).isEqualTo(-32601);
+    }
+
+    @Test
+    void validatesJsonRpcEnvelopeVersionAndIdTypes() throws Exception {
+        JsonNode wrongVersion = post("{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"ping\"}");
+        assertThat(wrongVersion.at("/error/code").asInt()).isEqualTo(-32600);
+
+        JsonNode nullId = post("{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}");
+        assertThat(nullId.at("/error/code").asInt()).isEqualTo(-32600);
+
+        JsonNode booleanId = post("{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"tools/list\"}");
+        assertThat(booleanId.at("/error/code").asInt()).isEqualTo(-32600);
+    }
+
+    @Test
+    void initializeFallsBackToDefaultProtocolVersionWhenClientVersionIsUnsupported() throws Exception {
+        JsonNode response = post("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"initialize\",\"params\":"
+                + "{\"protocolVersion\":\"1999-01-01\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}");
+
+        assertThat(response.at("/result/protocolVersion").asText()).isEqualTo("2025-06-18");
     }
 
     @Test
