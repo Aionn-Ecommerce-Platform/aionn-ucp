@@ -16,7 +16,6 @@ import com.aionn.ucp.application.port.out.commerce.UserRoleQueryPort;
 import com.aionn.ucp.domain.exception.UcpProtocolException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.NullNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -87,20 +86,20 @@ public class UcpMcpController {
         if (root == null || root.isMissingNode() || root.isNull()) {
             return jsonResponse(errorNode(NullNode.getInstance(), -32600, "Invalid Request"));
         }
-        List<JsonNode> responses = new ArrayList<>();
+        List<Map<String, Object>> responses = new ArrayList<>();
         boolean batch = root.isArray();
         if (batch) {
             if (root.isEmpty()) {
                 return jsonResponse(errorNode(NullNode.getInstance(), -32600, "Invalid Request"));
             }
             for (JsonNode message : root) {
-                JsonNode response = processMessage(message, authentication, request);
+                Map<String, Object> response = processMessage(message, authentication, request);
                 if (response != null) {
                     responses.add(response);
                 }
             }
         } else {
-            JsonNode response = processMessage(root, authentication, request);
+            Map<String, Object> response = processMessage(root, authentication, request);
             if (response != null) {
                 responses.add(response);
             }
@@ -126,7 +125,8 @@ public class UcpMcpController {
         return ResponseEntity.noContent().build();
     }
 
-    private JsonNode processMessage(JsonNode message, Authentication authentication, HttpServletRequest request) {
+    private Map<String, Object> processMessage(JsonNode message, Authentication authentication,
+            HttpServletRequest request) {
         if (message == null || !message.isObject() || !message.has("jsonrpc")
                 || !message.get("jsonrpc").isTextual() || !"2.0".equals(message.get("jsonrpc").asText())) {
             return errorNode(NullNode.getInstance(), -32600, "Invalid Request");
@@ -263,7 +263,7 @@ public class UcpMcpController {
     }
 
     private Map<String, Object> successResult(Object result) {
-        JsonNode payload = objectMapper.valueToTree(result);
+        Object payload = result == null ? null : objectMapper.convertValue(result, Object.class);
         String text;
         try {
             text = objectMapper.writeValueAsString(payload);
@@ -272,7 +272,7 @@ public class UcpMcpController {
         }
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("content", List.of(Map.of("type", "text", "text", text)));
-        if (payload != null && payload.isObject()) {
+        if (payload instanceof Map<?, ?>) {
             response.put("structuredContent", payload);
         }
         response.put("isError", false);
@@ -333,22 +333,33 @@ public class UcpMcpController {
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(body);
     }
 
-    private ObjectNode resultNode(JsonNode id, Object result) {
-        ObjectNode node = objectMapper.createObjectNode();
+    private Map<String, Object> resultNode(JsonNode id, Object result) {
+        Map<String, Object> node = new LinkedHashMap<>();
         node.put("jsonrpc", "2.0");
-        node.set("id", id == null ? NullNode.getInstance() : id);
-        node.set("result", objectMapper.valueToTree(result));
+        node.put("id", plainId(id));
+        node.put("result", result);
         return node;
     }
 
-    private ObjectNode errorNode(JsonNode id, int code, String message) {
-        ObjectNode node = objectMapper.createObjectNode();
+    private Map<String, Object> errorNode(JsonNode id, int code, String message) {
+        Map<String, Object> node = new LinkedHashMap<>();
         node.put("jsonrpc", "2.0");
-        node.set("id", id == null ? NullNode.getInstance() : id);
-        ObjectNode error = node.putObject("error");
+        node.put("id", plainId(id));
+        Map<String, Object> error = new LinkedHashMap<>();
         error.put("code", code);
         error.put("message", message == null ? "Error" : message);
+        node.put("error", error);
         return node;
+    }
+
+    private static Object plainId(JsonNode id) {
+        if (id == null || id.isNull()) {
+            return null;
+        }
+        if (id.isNumber()) {
+            return id.numberValue();
+        }
+        return id.asText();
     }
 
     private static final Set<String> TOOL_NAMES = Set.of(
