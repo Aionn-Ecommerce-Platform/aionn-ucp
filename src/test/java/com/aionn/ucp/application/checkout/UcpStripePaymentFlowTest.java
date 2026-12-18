@@ -347,7 +347,8 @@ class UcpStripePaymentFlowTest {
                 "selected_destination_id", "dest-1",
                 "destinations", List.of(destination))));
         when(checkoutQuotePort.quote(any())).thenReturn(new CheckoutQuotePort.Quote(
-                "VND", 100L, 0L, 20L, 80L, List.of(new CheckoutQuotePort.LinePrice("sku-1", 100L, 100L))));
+                "VND", 100L, 0L, 20L, 80L, List.of(new CheckoutQuotePort.LinePrice("sku-1", 100L, 100L)),
+                List.of(new CheckoutQuotePort.AppliedDiscount("SAVE10", 20L, false))));
 
         UcpCheckoutRequest request = new UcpCheckoutRequest(
                 null,
@@ -365,8 +366,9 @@ class UcpStripePaymentFlowTest {
 
         assertThat(response.discounts()).isNotNull();
         assertThat(response.discounts().toString()).contains("SAVE10").contains("20");
-        verify(checkoutQuotePort).quote(argThat(q -> q instanceof CheckoutQuotePort.QuoteRequest qr
-                && "SAVE10".equals(qr.voucherCode())));
+        verify(checkoutQuotePort, org.mockito.Mockito.atLeastOnce()).quote(
+                argThat(q -> q instanceof CheckoutQuotePort.QuoteRequest qr
+                        && "SAVE10".equals(qr.voucherCode())));
     }
 
     @Test
@@ -415,11 +417,12 @@ class UcpStripePaymentFlowTest {
                 .contains("PLAT10").contains("SHOP20").contains("SHIP30").contains("Free shipping");
         assertThat(created.totals().stream().map(t -> t.type() + "=" + t.amount()).toList())
                 .containsExactly("subtotal=100", "discount=-60", "fulfillment=30", "total=70");
-        verify(checkoutQuotePort).quote(argThat(q -> q instanceof CheckoutQuotePort.QuoteRequest qr
-                && qr.voucherCodes() != null
-                && qr.voucherCodes().containsAll(List.of("PLAT10", "SHOP20", "SHIP30"))
-                && qr.voucherCode() == null
-                && qr.orderId() == null));
+        verify(checkoutQuotePort, org.mockito.Mockito.atLeastOnce()).quote(
+                argThat(q -> q instanceof CheckoutQuotePort.QuoteRequest qr
+                        && qr.voucherCodes() != null
+                        && qr.voucherCodes().containsAll(List.of("PLAT10", "SHOP20", "SHIP30"))
+                        && qr.voucherCode() == null
+                        && qr.orderId() == null));
 
         when(orderPlacementPort.placeHeadless(any())).thenReturn(
                 new OrderPlacementPort.PlacedOrder("ord-multi", 100L, "VND", "PENDING", Map.of()));
@@ -444,6 +447,97 @@ class UcpStripePaymentFlowTest {
                         && "ord-multi".equals(qr.orderId())
                         && qr.voucherCodes() != null
                         && qr.voucherCodes().containsAll(List.of("PLAT10", "SHOP20", "SHIP30"))));
+    }
+
+    @Test
+    void dropsVoucherCodesThatPreviewDidNotApply() {
+        Map<String, Object> destination = Map.of(
+                "id", "dest-1",
+                "type", "shipping_address",
+                "first_name", "Jane",
+                "last_name", "Doe",
+                "phone_number", "+84900000000",
+                "street_address", "123 Main St",
+                "address_locality", "Hanoi",
+                "address_region", "HN",
+                "address_country", "VN");
+        Map<String, Object> fulfillment = Map.of("methods", List.of(Map.of(
+                "type", "shipping",
+                "selected_destination_id", "dest-1",
+                "destinations", List.of(destination))));
+        when(checkoutQuotePort.quote(any())).thenReturn(new CheckoutQuotePort.Quote(
+                "VND", 365000L, 64900L, 0L, 429900L,
+                List.of(new CheckoutQuotePort.LinePrice("sku-1", 365000L, 365000L)),
+                List.of()));
+        UcpCheckoutRequest request = new UcpCheckoutRequest(
+                null,
+                List.of(new com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest(
+                        "li_1",
+                        new com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest("sku-1"),
+                        1)),
+                null,
+                null,
+                null,
+                fulfillment,
+                Map.of("codes", List.of("MEGA100", "SHOP25-036")));
+
+        UcpCheckoutResponse response = service.createCheckout(request, "user-1");
+
+        assertThat(response.discounts()).isNull();
+        assertThat(sessionPort.findById(response.id()).orElseThrow().voucherCodes()).isEmpty();
+        verify(checkoutQuotePort, org.mockito.Mockito.atLeastOnce()).quote(
+                argThat(q -> q instanceof CheckoutQuotePort.QuoteRequest qr
+                        && "user-1".equals(qr.userId())));
+    }
+
+    @Test
+    void itemOnlyCheckoutUpdateDoesNotSilentlyDropStoredVoucherCode() {
+        Map<String, Object> destination = Map.of(
+                "id", "dest-1",
+                "type", "shipping_address",
+                "first_name", "Jane",
+                "last_name", "Doe",
+                "phone_number", "+84900000000",
+                "street_address", "123 Main St",
+                "address_locality", "Hanoi",
+                "address_region", "HN",
+                "address_country", "VN");
+        Map<String, Object> fulfillment = Map.of("methods", List.of(Map.of(
+                "type", "shipping",
+                "selected_destination_id", "dest-1",
+                "destinations", List.of(destination))));
+        when(checkoutQuotePort.quote(any()))
+                .thenReturn(new CheckoutQuotePort.Quote(
+                        "VND", 365000L, 0L, 50000L, 315000L,
+                        List.of(new CheckoutQuotePort.LinePrice("sku-1", 365000L, 365000L)),
+                        List.of(new CheckoutQuotePort.AppliedDiscount("SHOP25-036", 50000L, false))))
+                .thenReturn(new CheckoutQuotePort.Quote(
+                        "VND", 365000L, 0L, 0L, 365000L,
+                        List.of(new CheckoutQuotePort.LinePrice("sku-1", 365000L, 365000L)),
+                        List.of()));
+        UcpCheckoutRequest create = new UcpCheckoutRequest(
+                null,
+                List.of(new com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest(
+                        "li_1",
+                        new com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest("sku-1"),
+                        1)),
+                null, null, null, fulfillment,
+                Map.of("codes", List.of("SHOP25-036")));
+        UcpCheckoutResponse created = service.createCheckout(create, "user-1");
+        assertThat(sessionPort.findById(created.id()).orElseThrow().voucherCodes())
+                .containsExactly("SHOP25-036");
+
+        UcpCheckoutRequest updateItemsOnly = new UcpCheckoutRequest(
+                null,
+                List.of(new com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest(
+                        "li_1",
+                        new com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest("sku-1"),
+                        1)),
+                null, null, null, fulfillment, null);
+        service.updateCheckout(created.id(), updateItemsOnly, "user-1");
+
+        assertThat(sessionPort.findById(created.id()).orElseThrow().voucherCodes())
+                .containsExactly("SHOP25-036");
     }
 
     @Test
