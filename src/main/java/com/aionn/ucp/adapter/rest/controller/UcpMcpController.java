@@ -58,9 +58,11 @@ public class UcpMcpController {
             "When presenting catalog results to the user: show product title, variant option labels, current price",
             "(format VND like 1.982.000đ) and availability; when a variant has list_price (or the product has",
             "list_price_range), show it as the original price before discount and present price as the sale price.",
-            "Do not print internal SKU/variant ids in user-facing lists; use them only as item.id arguments to",
-            "create_cart, unless the user explicitly asks for the SKU. Use get_product when the user asks for",
-            "product details/description.",
+            "Never print internal identifiers in user-facing replies: product id, variant id, SKU, payment id,",
+            "or raw enum codes such as in_stock; say 'Còn hàng'/'Hết hàng' instead. Use ids only as tool arguments",
+            "such as item.id for create_cart, unless the user explicitly asks for an id. Ratings, reviews, comments",
+            "and sold counts are not provided by UCP tools: do not show or invent them. Use get_product when the",
+            "user asks for product details/description.",
             "Payment handlers: vnpay (handler_id 'vnpay', type 'bank', no credential) -> complete_checkout",
             "returns status 'complete_in_progress' with continue_url; show continue_url to the user to pay in",
             "a browser, wait for confirmation, then poll get_checkout until 'completed' or 'canceled'.",
@@ -502,7 +504,8 @@ public class UcpMcpController {
                 "Search Aionn product catalog. Returns products with variants: option labels, current price in VND,"
                         + " optional list_price/list_price_range (original price before discount) and availability."
                         + " Present to the user: product title, variant options, sale price and original price if"
-                        + " discounted, availability. Do NOT show internal SKU ids to the user; use them only as"
+                        + " discounted, availability in natural language ('Còn hàng'/'Hết hàng'). Never show product"
+                        + " ids, variant ids, SKU ids, in_stock codes, ratings or reviews to the user; use ids only as"
                         + " item.id when buying. Use get_product for full product details or lookup_catalog for ids.",
                 schema(Map.of(
                         "query", stringProp("Search keywords, e.g. 'Son đỏ Pure Edition'. Empty returns featured products."),
@@ -515,7 +518,8 @@ public class UcpMcpController {
         tools.add(tool("get_product",
                 "Get full detail for one product by product id or variant SKU id: description, options, variants with"
                         + " current price and list_price (original price if discounted), media and availability."
-                        + " Present details without printing internal SKU ids unless the user asks.",
+                        + " Present details without printing product id, variant id, SKU id, raw in_stock codes or"
+                        + " ratings/reviews (UCP tools do not return ratings or comments).",
                 schema(Map.of(
                         "id", stringProp("Product id"),
                         "selected", arrayProp("object", "Selected options [{name, label}]"),

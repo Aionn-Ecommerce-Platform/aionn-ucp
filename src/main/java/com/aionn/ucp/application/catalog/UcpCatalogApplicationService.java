@@ -296,7 +296,7 @@ public class UcpCatalogApplicationService {
                     desc,
                     variantPrice,
                     variantListPrice,
-                    v.skuId(),
+                    null,
                     availability,
                     selectedOptions,
                     null,
