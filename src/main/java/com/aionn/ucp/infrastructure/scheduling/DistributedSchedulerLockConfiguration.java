@@ -12,9 +12,11 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 
 @Configuration(proxyBeanMethods = false)
+@EnableScheduling
 @EnableSchedulerLock(defaultLockAtMostFor = "PT30M")
 public class DistributedSchedulerLockConfiguration {
 

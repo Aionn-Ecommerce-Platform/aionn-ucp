@@ -52,15 +52,22 @@ commerce backend repository.
 
 ## Local development
 
-The build uses a composite build when `../aionn-modulith-backend` exists, so shared
-modules are compiled from source. Otherwise it resolves the published packages from
-GitHub Packages (`com.aionn:shared-*`).
+The build resolves the typed commerce contract
+`com.aionn.ucp:ucp-commerce-contracts:0.1.0` from GitHub Packages
+(`aionn-platform-contracts`). Provide credentials with package read access, for
+example `GITHUB_ACTOR` and `GITHUB_TOKEN` in the environment, or publish the
+artifact locally with `./gradlew :ucp-commerce-contracts:publishToMavenLocal` in a
+checkout of `aionn-platform-contracts`.
 
 ```bash
+export GITHUB_ACTOR=<github-user>
+export GITHUB_TOKEN=<token-with-read-packages>
 ./gradlew bootRun
 ```
 
-Required local environment:
+Required local environment (defaults to HTTP transport; set
+`COMMERCE_TRANSPORT=grpc` and `COMMERCE_GRPC_TARGET=localhost:9091` to call the
+backend gRPC boundary):
 
 ```bash
 UCP_POSTGRES_HOST=localhost

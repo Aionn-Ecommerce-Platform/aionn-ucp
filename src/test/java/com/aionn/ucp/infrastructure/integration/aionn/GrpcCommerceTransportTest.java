@@ -3,10 +3,16 @@ package com.aionn.ucp.infrastructure.integration.aionn;
 import com.aionn.ucp.commerce.v1.AuthenticateAgentRequest;
 import com.aionn.ucp.commerce.v1.AuthenticateBuyerRequest;
 import com.aionn.ucp.commerce.v1.AuthenticatedUser;
+import com.aionn.ucp.commerce.v1.CatalogLookupResult;
 import com.aionn.ucp.commerce.v1.FindCatalogRequest;
 import com.aionn.ucp.commerce.v1.HasRoleRequest;
 import com.aionn.ucp.commerce.v1.HasRoleResponse;
+import com.aionn.ucp.commerce.v1.InitiateRedirectPaymentRequest;
+import com.aionn.ucp.commerce.v1.LookupCatalogRequest;
+import com.aionn.ucp.commerce.v1.PaymentResult;
 import com.aionn.ucp.commerce.v1.UcpCommerceServiceGrpc;
+import com.aionn.ucp.application.port.out.commerce.CatalogQueryPort;
+import com.aionn.ucp.application.port.out.commerce.PaymentInitiationPort;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -21,6 +27,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.client.ResourceAccessException;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -91,6 +98,29 @@ class GrpcCommerceTransportTest {
     }
 
     @Test
+    void lookupMapsOmittedProductsToEmptyListAndKeepsNotFound() throws Exception {
+        FakeCommerceService fake = new FakeCommerceService();
+        GrpcCommerceTransport transport = transport(fake);
+
+        CatalogQueryPort.LookupResult result = transport.lookup(List.of("missing-1"));
+
+        assertThat(result.products()).isEmpty();
+        assertThat(result.notFound()).containsExactly("missing-1");
+    }
+
+    @Test
+    void vnpayPaymentAllowsNullReturnUrl() throws Exception {
+        FakeCommerceService fake = new FakeCommerceService();
+        GrpcCommerceTransport transport = transport(fake);
+
+        PaymentInitiationPort.Result result = transport.initiateVnpayPayment(
+                "order-1", "user-1", null, "idem-1");
+
+        assertThat(result.paymentId()).isEqualTo("pay-1");
+        assertThat(fake.lastReturnUrl.get()).isNull();
+    }
+
+    @Test
     void unavailableServerBecomesResourceAccessException() {
         CommerceClientProperties properties = new CommerceClientProperties();
         properties.setInternalToken("secret-token");
@@ -140,6 +170,7 @@ class GrpcCommerceTransportTest {
         private final AtomicReference<String> lastId = new AtomicReference<>();
         private final AtomicReference<String> lastApiKey = new AtomicReference<>();
         private final AtomicReference<String> lastAuthorization = new AtomicReference<>();
+        private final AtomicReference<String> lastReturnUrl = new AtomicReference<>();
 
         @Override
         public void hasRole(HasRoleRequest request, StreamObserver<HasRoleResponse> responseObserver) {
@@ -173,6 +204,24 @@ class GrpcCommerceTransportTest {
             lastAuthorization.set(request.getAuthorization());
             responseObserver.onNext(AuthenticatedUser.newBuilder()
                     .setUserId("buyer-1").addRoles("BUYER").build());
+            responseObserver.onCompleted();
+        }
+
+        @Override
+        public void lookupCatalog(LookupCatalogRequest request,
+                StreamObserver<CatalogLookupResult> responseObserver) {
+            responseObserver.onNext(CatalogLookupResult.newBuilder()
+                    .addNotFound("missing-1").build());
+            responseObserver.onCompleted();
+        }
+
+        @Override
+        public void initiateRedirectPayment(InitiateRedirectPaymentRequest request,
+                StreamObserver<PaymentResult> responseObserver) {
+            String returnUrl = request.getReturnUrl();
+            lastReturnUrl.set(returnUrl == null || returnUrl.isEmpty() ? null : returnUrl);
+            responseObserver.onNext(PaymentResult.newBuilder()
+                    .setPaymentId("pay-1").setStatus("PENDING").build());
             responseObserver.onCompleted();
         }
     }

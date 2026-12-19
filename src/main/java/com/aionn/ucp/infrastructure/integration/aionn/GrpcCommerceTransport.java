@@ -104,7 +104,16 @@ public class GrpcCommerceTransport implements CommerceTransport, AutoCloseable {
     public CatalogQueryPort.LookupResult lookup(List<String> ids) {
         LookupCatalogRequest request = LookupCatalogRequest.newBuilder().addAllIds(ids).build();
         CatalogLookupResult response = call("LookupCatalog", () -> stub().lookupCatalog(request));
-        return toDto(response, CatalogQueryPort.LookupResult.class);
+        JsonNode node = jsonNode(response);
+        JsonNode productsNode = node.get("products");
+        List<CatalogQueryPort.ProductView> products = productsNode == null || !productsNode.isArray()
+                ? List.of()
+                : readValue(productsNode, listType(CatalogQueryPort.ProductView.class));
+        JsonNode notFoundNode = node.get("notFound");
+        List<String> notFound = notFoundNode == null || !notFoundNode.isArray()
+                ? List.of()
+                : readValue(notFoundNode, listType(String.class));
+        return new CatalogQueryPort.LookupResult(products, notFound);
     }
 
     @Override
@@ -173,10 +182,13 @@ public class GrpcCommerceTransport implements CommerceTransport, AutoCloseable {
     @Override
     public PaymentInitiationPort.Result initiateSavedCardPayment(String orderId, String userId,
             String paymentMethodId, String returnUrl, String idempotencyKey) {
-        InitiateSavedPaymentRequest request = InitiateSavedPaymentRequest.newBuilder()
+        InitiateSavedPaymentRequest.Builder builder = InitiateSavedPaymentRequest.newBuilder()
                 .setOrderId(orderId).setUserId(userId).setPaymentMethodId(paymentMethodId)
-                .setGateway("STRIPE").setIdempotencyKey(idempotencyKey).setReturnUrl(returnUrl).build();
-        PaymentResult response = call("InitiateSavedPayment", () -> stub().initiateSavedPayment(request));
+                .setGateway("STRIPE").setIdempotencyKey(idempotencyKey);
+        if (returnUrl != null) {
+            builder.setReturnUrl(returnUrl);
+        }
+        PaymentResult response = call("InitiateSavedPayment", () -> stub().initiateSavedPayment(builder.build()));
         return toDto(response, PaymentInitiationPort.Result.class);
     }
 
@@ -204,9 +216,13 @@ public class GrpcCommerceTransport implements CommerceTransport, AutoCloseable {
     @Override
     public PaymentInitiationPort.Result initiateVnpayPayment(String orderId, String userId, String returnUrl,
             String idempotencyKey) {
-        InitiateRedirectPaymentRequest request = InitiateRedirectPaymentRequest.newBuilder()
+        InitiateRedirectPaymentRequest.Builder builder = InitiateRedirectPaymentRequest.newBuilder()
                 .setOrderId(orderId).setUserId(userId).setGateway("VNPAY")
-                .setIdempotencyKey(idempotencyKey).setReturnUrl(returnUrl).build();
+                .setIdempotencyKey(idempotencyKey);
+        if (returnUrl != null) {
+            builder.setReturnUrl(returnUrl);
+        }
+        InitiateRedirectPaymentRequest request = builder.build();
         try {
             PaymentResult response = call("InitiateRedirectPayment", () -> stub().initiateRedirectPayment(request));
             return toDto(response, PaymentInitiationPort.Result.class);
