@@ -13,7 +13,7 @@ import com.aionn.ucp.application.port.out.commerce.SavedPaymentMethodQueryPort;
 
 import java.util.stream.Collectors;
 
-import com.aionn.sharedkernel.util.IdGenerator;
+import com.aionn.ucp.infrastructure.support.IdGenerator;
 import com.aionn.ucp.adapter.rest.dto.cart.response.UcpItemResponse;
 import com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest;
 import com.aionn.ucp.adapter.rest.dto.cart.response.UcpLineItemResponse;

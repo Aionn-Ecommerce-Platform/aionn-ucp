@@ -4,7 +4,7 @@ import com.aionn.ucp.application.port.out.commerce.CatalogQueryPort;
 import com.aionn.ucp.application.port.out.commerce.PricingQueryPort;
 import com.aionn.ucp.application.port.out.commerce.CartOperationsPort;
 
-import com.aionn.sharedkernel.util.IdGenerator;
+import com.aionn.ucp.infrastructure.support.IdGenerator;
 import com.aionn.ucp.adapter.rest.dto.cart.request.UcpCartRequest;
 import com.aionn.ucp.adapter.rest.dto.cart.response.UcpCartResponse;
 import com.aionn.ucp.adapter.rest.dto.cart.response.UcpItemResponse;

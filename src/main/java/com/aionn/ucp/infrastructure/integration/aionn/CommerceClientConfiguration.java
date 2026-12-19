@@ -1,5 +1,10 @@
 package com.aionn.ucp.infrastructure.integration.aionn;
 
+import com.aionn.ucp.commerce.v1.UcpCommerceServiceGrpc;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.grpc.ManagedChannel;
+import io.grpc.ManagedChannelBuilder;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -20,5 +25,23 @@ public class CommerceClientConfiguration {
                 .defaultHeader("X-Internal-Token", properties.getInternalToken())
                 .requestFactory(factory)
                 .build();
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "commerce", name = "transport", havingValue = "http", matchIfMissing = true)
+    public CommerceTransport httpCommerceTransport(RestClient commerceRestClient) {
+        return new HttpCommerceTransport(commerceRestClient);
+    }
+
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(prefix = "commerce", name = "transport", havingValue = "grpc")
+    public GrpcCommerceTransport grpcCommerceTransport(CommerceClientProperties properties,
+            ObjectMapper objectMapper) {
+        ManagedChannel channel = ManagedChannelBuilder.forTarget(properties.getGrpcTarget())
+                .usePlaintext()
+                .build();
+        UcpCommerceServiceGrpc.UcpCommerceServiceBlockingStub stub =
+                UcpCommerceServiceGrpc.newBlockingStub(channel);
+        return new GrpcCommerceTransport(channel, stub, objectMapper, properties);
     }
 }

@@ -1,6 +1,6 @@
 package com.aionn.ucp.infrastructure.webhook;
 
-import com.aionn.sharedkernel.util.RetryBackoff;
+import com.aionn.ucp.infrastructure.support.RetryBackoff;
 import com.aionn.ucp.application.port.out.UcpWebhookDispatcherPort;
 import com.aionn.ucp.application.port.out.UcpWebhookEvent;
 import com.aionn.ucp.infrastructure.config.UcpWebhookProperties;
