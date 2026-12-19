@@ -121,6 +121,16 @@ class GrpcCommerceTransportTest {
     }
 
     @Test
+    void outOfRangeHttpStatusTrailerBecomesResourceAccessException() throws Exception {
+        FakeCommerceService fake = new FakeCommerceService();
+        fake.invalidRoleStatus = true;
+        GrpcCommerceTransport transport = transport(fake);
+
+        assertThatThrownBy(() -> transport.hasRole("user-1", "ADMIN"))
+                .isInstanceOf(ResourceAccessException.class);
+    }
+
+    @Test
     void unavailableServerBecomesResourceAccessException() {
         CommerceClientProperties properties = new CommerceClientProperties();
         properties.setInternalToken("secret-token");
@@ -171,11 +181,18 @@ class GrpcCommerceTransportTest {
         private final AtomicReference<String> lastApiKey = new AtomicReference<>();
         private final AtomicReference<String> lastAuthorization = new AtomicReference<>();
         private final AtomicReference<String> lastReturnUrl = new AtomicReference<>();
+        private boolean invalidRoleStatus;
 
         @Override
         public void hasRole(HasRoleRequest request, StreamObserver<HasRoleResponse> responseObserver) {
             lastUserId.set(request.getUserId());
             lastRole.set(request.getRole());
+            if (invalidRoleStatus) {
+                Metadata trailers = new Metadata();
+                trailers.put(HTTP_STATUS, "99");
+                responseObserver.onError(Status.UNKNOWN.asRuntimeException(trailers));
+                return;
+            }
             responseObserver.onNext(HasRoleResponse.newBuilder().setAllowed(true).build());
             responseObserver.onCompleted();
         }

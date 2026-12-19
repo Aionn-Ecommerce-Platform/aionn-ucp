@@ -390,6 +390,9 @@ public class GrpcCommerceTransport implements CommerceTransport, AutoCloseable {
         if (statusHeader != null && !statusHeader.isBlank()) {
             try {
                 int status = Integer.parseInt(statusHeader);
+                if (status < 100 || status > 999) {
+                    throw new NumberFormatException("HTTP status out of range");
+                }
                 String description = ex.getStatus().getDescription() == null ? "" : ex.getStatus().getDescription();
                 return new RestClientResponseException(
                         "gRPC commerce call failed for " + method,
