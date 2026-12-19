@@ -1,6 +1,6 @@
 package com.aionn.ucp.adapter.rest.controller;
 
-import com.aionn.platform.web.support.idempotency.IdempotentRequest;
+import com.aionn.ucp.infrastructure.web.idempotency.IdempotentRequest;
 import com.aionn.ucp.application.UcpProtocolConstants;
 import com.aionn.ucp.adapter.rest.dto.cart.request.UcpCartRequest;
 import com.aionn.ucp.adapter.rest.dto.cart.response.UcpCartResponse;

@@ -5,31 +5,25 @@ pluginManagement {
     }
 }
 
+def gprUser = System.getenv('GITHUB_ACTOR') ?: settings.providers.gradleProperty('gpr.user').orNull
+def gprKey = System.getenv('GITHUB_TOKEN') ?: settings.providers.gradleProperty('gpr.key').orNull
+
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        mavenLocal()
         mavenCentral()
         maven {
-            name = 'GitHubPackages'
-            url = uri('https://maven.pkg.github.com/Aionn-Ecommerce-Platform/aionn-modulith-backend')
-            credentials {
-                username = System.getenv('GITHUB_ACTOR') ?: providers.gradleProperty('gpr.user').orNull
-                password = System.getenv('GITHUB_TOKEN') ?: providers.gradleProperty('gpr.key').orNull
+            name = 'GitHubPackagesContracts'
+            url = uri('https://maven.pkg.github.com/aionn-ecommerce-platform/aionn-platform-contracts')
+            if (gprUser && gprKey) {
+                credentials {
+                    username = gprUser
+                    password = gprKey
+                }
             }
         }
     }
 }
 
 rootProject.name = 'aionn-ucp'
-
-// Local development: use the backend checkout as a composite build so shared
-// modules are compiled from source instead of requiring GitHub Packages auth.
-if (file('../aionn-modulith-backend').exists()) {
-    includeBuild('../aionn-modulith-backend') {
-        dependencySubstitution {
-            substitute module('com.aionn:shared-kernel') using project(':shared:kernel')
-            substitute module('com.aionn:shared-infrastructure') using project(':shared:infrastructure')
-            substitute module('com.aionn:shared-bom') using project(':shared:bom')
-        }
-    }
-}
