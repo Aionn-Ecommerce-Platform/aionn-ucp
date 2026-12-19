@@ -79,11 +79,15 @@ public class UcpMcpController {
             "brand and last 4 digits (e.g. 'VISA •••• 4242') and ask which card to use when several are saved;",
             "never show the method id. Pass the chosen id in complete_checkout credential",
             "{type:'saved_payment_method', id:'<id>'}. Never ask for raw card numbers or Stripe pm_ tokens.",
+            "Always call a saved card 'thẻ Stripe đã lưu' (saved Stripe card) in user-facing replies, never just",
+            "'thẻ đã lưu' or 'saved card'. When offering payment choices, say: 'Bạn muốn thanh toán bằng VNPay,",
+            "COD, hay thẻ Stripe đã lưu?'.",
             "Payment handlers: vnpay (handler_id 'vnpay', type 'bank', no credential) -> complete_checkout",
             "returns status 'complete_in_progress' with continue_url; show continue_url to the user to pay in",
             "a browser, wait for confirmation, then poll get_checkout until 'completed' or 'canceled'.",
-            "stripe_tokenizer pays with a saved card credential {type:'saved_payment_method', id:'<id>'}: cards",
-            "without 3DS complete immediately; 3DS returns status 'complete_in_progress' with a continue_url.",
+            "stripe_tokenizer pays with a saved Stripe card (thẻ Stripe đã lưu) credential",
+            "{type:'saved_payment_method', id:'<id>'}: cards without 3DS complete immediately; 3DS returns",
+            "status 'complete_in_progress' with a continue_url.",
             "cod (handler_id 'cod', type 'cash', no credential) completes immediately.",
             "Prices are in VND. Report checkout id, order id, status, total and",
             "https://tuantranpro.id.vn/orders/<orderId> when finished.");
@@ -521,10 +525,10 @@ public class UcpMcpController {
         instrument.put("properties", Map.of(
                 "id", stringProp("Instrument id, e.g. instr_vnpay_1"),
                 "handler_id", stringProp("Payment handler id: vnpay | stripe_tokenizer | cod"),
-                "type", stringProp("Instrument type: bank (vnpay) | card (stripe_tokenizer) | cash (cod)"),
+                "type", stringProp("Instrument type: bank (vnpay) | card (stripe_tokenizer, thẻ Stripe đã lưu) | cash (cod)"),
                 "selected", Map.of("type", "boolean", "description", "Select this instrument"),
                 "credential", Map.of("type", "object",
-                        "description", "Saved card only: {type:'saved_payment_method', id:'<method id from list_payment_methods>'}. Omit for vnpay/cod.")));
+                        "description", "Saved Stripe card only: {type:'saved_payment_method', id:'<method id from list_payment_methods>'}. Omit for vnpay/cod.")));
         instrument.put("required", List.of("id", "handler_id", "type"));
         Map<String, Object> payment = new LinkedHashMap<>();
         payment.put("type", "object");
@@ -630,10 +634,10 @@ public class UcpMcpController {
                 "Place the order and pay with the selected instrument. Payment handlers:"
                         + " vnpay {handler_id:'vnpay', type:'bank'} returns status complete_in_progress with"
                         + " continue_url (print it for the user to pay in a browser, then poll get_checkout);"
-                        + " stripe_tokenizer pays with a saved card: first call list_payment_methods and choose a card,"
-                        + " then pass {handler_id:'stripe_tokenizer', type:'card', credential:"
-                        + "{type:'saved_payment_method', id:'<saved method id>'}}; cards without 3DS complete"
-                        + " immediately, 3DS returns complete_in_progress with continue_url;"
+                        + " stripe_tokenizer pays with a saved Stripe card (thẻ Stripe đã lưu): first call"
+                        + " list_payment_methods and choose a card, then pass {handler_id:'stripe_tokenizer',"
+                        + " type:'card', credential:{type:'saved_payment_method', id:'<saved method id>'}};"
+                        + " cards without 3DS complete immediately, 3DS returns complete_in_progress with continue_url;"
                         + " cod {handler_id:'cod', type:'cash'} completes immediately."
                         + " Returns HTTP-like protocol error code payment_failed when payment is declined/fails.",
                 schema(Map.of(
@@ -647,8 +651,9 @@ public class UcpMcpController {
                 "Get an order snapshot by order id (includes permalink_url https://tuantranpro.id.vn/orders/<id>).",
                 schema(Map.of("order_id", stringProp("Order id")), List.of("order_id"))));
         tools.add(tool("list_payment_methods",
-                "List saved cards on the authenticated buyer's Aionn account. Returns"
-                        + " {payment_methods:[{id, brand, last4, status, verified_at}]}. Use a returned id only as"
+                "List saved Stripe cards on the authenticated buyer's Aionn account. Call them"
+                        + " 'thẻ Stripe đã lưu' in user-facing replies, never just 'thẻ đã lưu' or 'saved card'."
+                        + " Returns {payment_methods:[{id, brand, last4, status, verified_at}]}. Use a returned id only as"
                         + " credential.id in complete_checkout; when presenting cards to the user show brand and"
                         + " last 4 digits (e.g. 'VISA •••• 4242') and never print the method id or any token.",
                 schema(Map.of(), List.of())));
