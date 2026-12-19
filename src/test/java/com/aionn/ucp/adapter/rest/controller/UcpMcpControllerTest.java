@@ -106,7 +106,7 @@ class UcpMcpControllerTest {
         assertThat(response.at("/result/instructions").asText())
                 .contains("vnpay").contains("stripe_tokenizer")
                 .contains("saved_payment_method").contains("list_payment_methods")
-                .contains("list_my_vouchers")
+                .contains("list_my_vouchers").contains("thẻ Stripe đã lưu")
                 .doesNotContain("pm_card_visa")
                 .doesNotContain("trananhtuan2005dh@gmail.com").doesNotContain("0968068337");
     }
