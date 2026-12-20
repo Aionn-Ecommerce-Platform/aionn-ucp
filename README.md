@@ -40,11 +40,11 @@ POST /internal/ucp/events
 
 ## Documentation
 
-- [UCP architecture](docs/architecture/ucp-architecture.md): protocol position,
+- [UCP architecture](docs/ucp-architecture.md): protocol position,
   service layout, and deployment boundary.
-- [UCP protocol flow](docs/architecture/ucp-protocol-flow.md): discovery,
+- [UCP protocol flow](docs/ucp-protocol-flow.md): discovery,
   cart, checkout, order and webhook flows.
-- [UCP capability matrix](docs/architecture/ucp-capability-matrix.md): advertised
+- [UCP capability matrix](docs/ucp-capability-matrix.md): advertised
   core capabilities and optional extensions.
 
 Paths under `aionn-modulith-backend/...` in these documents refer to the separate
