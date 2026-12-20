@@ -4,6 +4,8 @@ import com.aionn.ucp.commerce.v1.UcpCommerceServiceGrpc;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
+import io.opentelemetry.api.OpenTelemetry;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -36,12 +38,14 @@ public class CommerceClientConfiguration {
     @Bean(destroyMethod = "close")
     @ConditionalOnProperty(prefix = "commerce", name = "transport", havingValue = "grpc")
     public GrpcCommerceTransport grpcCommerceTransport(CommerceClientProperties properties,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            ObjectProvider<OpenTelemetry> openTelemetry) {
         ManagedChannel channel = ManagedChannelBuilder.forTarget(properties.getGrpcTarget())
                 .usePlaintext()
                 .build();
         UcpCommerceServiceGrpc.UcpCommerceServiceBlockingStub stub =
                 UcpCommerceServiceGrpc.newBlockingStub(channel);
-        return new GrpcCommerceTransport(channel, stub, objectMapper, properties);
+        return new GrpcCommerceTransport(channel, stub, objectMapper, properties,
+                openTelemetry.getIfAvailable(OpenTelemetry::noop));
     }
 }
