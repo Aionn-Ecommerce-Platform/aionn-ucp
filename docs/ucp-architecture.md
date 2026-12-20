@@ -7,13 +7,10 @@ Aionn business domain. The UCP adapter runs as a standalone service in front of
 Aionn's commerce backend and is the only component that speaks UCP.
 
 ```mermaid
-flowchart LR
-    subgraph External[External systems]
-        Agent[AI agent]
-        Platform[Commerce platform]
-        Credential[Credential provider / tokenizer]
-        PSP[PSP / payment processor]
-    end
+flowchart TB
+    Platform[UCP platform<br/>AI agent / app]
+    Credential[Credential provider / tokenizer]
+    PSP[PSP / payment processor]
 
     UCP[UCP adapter service]
 
@@ -21,13 +18,11 @@ flowchart LR
         Core[Commerce modules]
     end
 
-    Agent -->|UCP REST| UCP
-    Platform -->|UCP REST| UCP
-    Agent <-->|Acquire opaque instrument<br/>using negotiated handler| Credential
+    Platform -->|UCP REST / MCP| UCP
     Platform <-->|Acquire opaque instrument<br/>using negotiated handler| Credential
-    Core -->|Process submitted instrument| PSP
     UCP -->|Internal HTTP API<br/>/internal/ucp/**| Core
     Core -->|Order events| UCP
+    Core -->|Process submitted instrument| PSP
 ```
 
 The UCP adapter translates and orchestrates protocol operations. It must not
@@ -119,72 +114,45 @@ catalog, inventory, ordering, payment, shipping, promotion and notification.
 
 ```mermaid
 flowchart TB
-    Client[AI agent / UCP platform]
+    Platform[UCP platform / AI agent]
     Credential[Credential provider / tokenizer]
     PSP[PSP / payment processor]
 
-    subgraph Boundary[UCP adapter]
+    subgraph Adapter[UCP adapter]
+        direction TB
         Discovery[Discovery profile<br/>/.well-known/ucp]
         Security[Credential auth, identity links,<br/>capability scopes and idempotency]
         Negotiation[Capability negotiation]
         Validation[Schema compose, resolve<br/>and payload validation]
-        CatalogAPI[Catalog operations]
-        Checkout[Checkout session orchestrator]
-        OrderAPI[Order query and webhook adapter]
-        Idempotency[Idempotency store]
+        Operations["Catalog operations<br/>Checkout session orchestrator<br/>Order query and MCP binding"]
+        Idempotency[(Idempotency store)]
         Webhook[Signed webhook dispatcher]
+
+        Security --> Negotiation --> Validation --> Operations
+        Operations --> Idempotency
+        Operations --> Webhook
     end
 
-    subgraph Core[Aionn business modules]
-        Identity[identity]
-        Catalog[catalog]
-        Promotion[promotion]
-        Inventory[inventory]
-        Ordering[ordering]
-        Payment[payment]
-        Shipping[shipping]
-        Notification[notification]
-    end
+    Core["Aionn business modules<br/>identity · catalog · promotion · inventory<br/>ordering · payment · shipping · notification"]
 
-    subgraph Infrastructure[Shared runtime infrastructure]
-        PostgreSQL[(PostgreSQL)]
-        Redis[(Redis)]
-        OpenSearch[(OpenSearch)]
+    subgraph Infra[Shared runtime infrastructure]
+        Stores[("PostgreSQL · Redis · OpenSearch")]
         Outbox[Transactional outbox]
     end
 
-    Client --> Discovery
-    Client --> Security
-    Security --> Negotiation
-    Negotiation --> Validation
-    Validation --> CatalogAPI
-    Validation --> Checkout
-    Validation --> OrderAPI
+    Platform --> Discovery
+    Platform --> Security
+    Platform <-->|Handler-specific instrument acquisition| Credential
 
-    Security --> Identity
-    CatalogAPI --> Catalog
-    Checkout --> Catalog
-    Checkout --> Promotion
-    Checkout --> Inventory
-    Checkout --> Ordering
-    Checkout --> Payment
-    Checkout --> Shipping
-    OrderAPI --> Ordering
-
-    Checkout --> Idempotency
-    Idempotency --> Redis
-    Checkout --> PostgreSQL
-    Catalog --> OpenSearch
-
-    Ordering --> Outbox
-    Payment --> Outbox
-    Shipping --> Outbox
-    Outbox --> OrderAPI
-    OrderAPI --> Webhook
-    Webhook --> Client
-    Outbox --> Notification
-    Client <-->|Handler-specific instrument acquisition| Credential
-    Payment -->|Authorization / capture / refund| PSP
+    Security -->|identity links and callers| Core
+    Operations --> Core
+    Operations -->|checkout sessions| Stores
+    Idempotency -->|Redis| Stores
+    Core -->|catalog index| Stores
+    Core --> Outbox
+    Core -->|Authorization / capture / refund| PSP
+    Outbox -->|Order events| Webhook
+    Webhook -->|Signed webhooks| Platform
 ```
 
 Arrows from UCP to business modules represent shared-kernel integration ports,
