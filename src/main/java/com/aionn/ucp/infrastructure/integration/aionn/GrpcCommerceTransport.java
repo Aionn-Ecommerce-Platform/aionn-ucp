@@ -56,7 +56,7 @@ import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.MetadataUtils;
-import lombok.RequiredArgsConstructor;
+import io.opentelemetry.api.OpenTelemetry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.client.ResourceAccessException;
@@ -71,7 +71,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 @Slf4j
-@RequiredArgsConstructor
 public class GrpcCommerceTransport implements CommerceTransport, AutoCloseable {
 
     private static final Metadata.Key<String> INTERNAL_TOKEN =
@@ -83,8 +82,30 @@ public class GrpcCommerceTransport implements CommerceTransport, AutoCloseable {
     private final UcpCommerceServiceGrpc.UcpCommerceServiceBlockingStub stub;
     private final ObjectMapper objectMapper;
     private final CommerceClientProperties properties;
+    private final OpenTelemetry openTelemetry;
     private final JsonFormat.Parser protoParser = JsonFormat.parser().ignoringUnknownFields();
     private final JsonFormat.Printer protoPrinter = JsonFormat.printer().omittingInsignificantWhitespace();
+
+    public GrpcCommerceTransport(
+            ManagedChannel channel,
+            UcpCommerceServiceGrpc.UcpCommerceServiceBlockingStub stub,
+            ObjectMapper objectMapper,
+            CommerceClientProperties properties) {
+        this(channel, stub, objectMapper, properties, OpenTelemetry.noop());
+    }
+
+    public GrpcCommerceTransport(
+            ManagedChannel channel,
+            UcpCommerceServiceGrpc.UcpCommerceServiceBlockingStub stub,
+            ObjectMapper objectMapper,
+            CommerceClientProperties properties,
+            OpenTelemetry openTelemetry) {
+        this.channel = channel;
+        this.stub = stub;
+        this.objectMapper = objectMapper;
+        this.properties = properties;
+        this.openTelemetry = openTelemetry == null ? OpenTelemetry.noop() : openTelemetry;
+    }
 
     @Override
     public List<CatalogQueryPort.ProductView> search(CatalogQueryPort.SearchCriteria criteria) {
@@ -314,7 +335,9 @@ public class GrpcCommerceTransport implements CommerceTransport, AutoCloseable {
     private UcpCommerceServiceGrpc.UcpCommerceServiceBlockingStub stub() {
         Metadata headers = new Metadata();
         headers.put(INTERNAL_TOKEN, properties.getInternalToken());
-        return stub.withInterceptors(MetadataUtils.newAttachHeadersInterceptor(headers))
+        return stub.withInterceptors(
+                        MetadataUtils.newAttachHeadersInterceptor(headers),
+                        new GrpcTracingClientInterceptor(openTelemetry))
                 .withDeadlineAfter(properties.getGrpcDeadlineMs(), TimeUnit.MILLISECONDS);
     }
 

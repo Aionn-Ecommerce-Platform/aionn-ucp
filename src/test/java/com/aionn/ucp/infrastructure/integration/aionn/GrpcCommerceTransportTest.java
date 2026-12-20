@@ -23,6 +23,11 @@ import io.grpc.ServerInterceptors;
 import io.grpc.Status;
 import io.grpc.netty.shaded.io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.StreamObserver;
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.context.Scope;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.client.ResourceAccessException;
@@ -40,6 +45,8 @@ class GrpcCommerceTransportTest {
             Metadata.Key.of("x-internal-token", Metadata.ASCII_STRING_MARSHALLER);
     private static final Metadata.Key<String> HTTP_STATUS =
             Metadata.Key.of("http-status", Metadata.ASCII_STRING_MARSHALLER);
+    private static final Metadata.Key<String> TRACEPARENT =
+            Metadata.Key.of("traceparent", Metadata.ASCII_STRING_MARSHALLER);
 
     private Server server;
     private ManagedChannel channel;
@@ -146,7 +153,30 @@ class GrpcCommerceTransportTest {
         }
     }
 
+    @Test
+    void injectsW3cTraceparentIntoGrpcMetadata() throws Exception {
+        FakeCommerceService fake = new FakeCommerceService();
+        OpenTelemetry openTelemetry = OpenTelemetrySdk.builder()
+                .setTracerProvider(SdkTracerProvider.builder().build())
+                .build();
+        Span span = openTelemetry.getTracer("test").spanBuilder("ucp.request").startSpan();
+        try (Scope ignored = span.makeCurrent()) {
+            GrpcCommerceTransport transport = transport(fake, openTelemetry);
+
+            assertThat(transport.hasRole("user-1", "ADMIN")).isTrue();
+
+            assertThat(fake.lastHeaders.get().get(TRACEPARENT))
+                    .startsWith("00-" + span.getSpanContext().getTraceId() + "-");
+        } finally {
+            span.end();
+        }
+    }
+
     private GrpcCommerceTransport transport(FakeCommerceService fake) throws Exception {
+        return transport(fake, OpenTelemetry.noop());
+    }
+
+    private GrpcCommerceTransport transport(FakeCommerceService fake, OpenTelemetry openTelemetry) throws Exception {
         ServerInterceptor capture = new ServerInterceptor() {
             @Override
             public <ReqT, RespT> io.grpc.ServerCall.Listener<ReqT> interceptCall(
@@ -169,7 +199,8 @@ class GrpcCommerceTransportTest {
                 channel,
                 UcpCommerceServiceGrpc.newBlockingStub(channel),
                 new ObjectMapper(),
-                properties);
+                properties,
+                openTelemetry);
     }
 
     private static final class FakeCommerceService extends UcpCommerceServiceGrpc.UcpCommerceServiceImplBase {
