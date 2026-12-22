@@ -33,12 +33,12 @@ spring:
       timeout: ${REDIS_COMMAND_TIMEOUT:5s}
 
 commerce:
-  base-url: ${COMMERCE_BASE_URL:http://localhost:8080}
+  base-url: ${COMMERCE_BASE_URL:http://localhost:8084}
   internal-token: ${COMMERCE_INTERNAL_TOKEN:dev-internal-token}
   connect-timeout-ms: ${COMMERCE_CONNECT_TIMEOUT_MS:3000}
   read-timeout-ms: ${COMMERCE_READ_TIMEOUT_MS:10000}
   transport: ${COMMERCE_TRANSPORT:http}
-  grpc-target: ${COMMERCE_GRPC_TARGET:localhost:9091}
+  grpc-target: ${COMMERCE_GRPC_TARGET:localhost:9092}
   grpc-deadline-ms: ${COMMERCE_GRPC_DEADLINE_MS:10000}
 
 internal:
