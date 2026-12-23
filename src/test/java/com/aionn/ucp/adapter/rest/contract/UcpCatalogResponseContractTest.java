@@ -15,9 +15,7 @@ import com.aionn.ucp.adapter.rest.dto.catalog.response.UcpCatalogSearchResponse;
 import com.aionn.ucp.adapter.rest.dto.catalog.response.UcpProductDetailResponse;
 import com.aionn.ucp.application.UcpProtocolConstants;
 import com.aionn.ucp.application.catalog.UcpCatalogApplicationService;
-import com.aionn.ucp.infrastructure.schema.PinnedUcpSchemaValidator;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -42,7 +40,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * that protects the live adapter), not just the Java DTO shape.
  */
 @ExtendWith(MockitoExtension.class)
-class UcpCatalogResponseContractTest {
+class UcpCatalogResponseContractTest extends AbstractUcpRestContractTest {
 
     private static final String VERSION = UcpProtocolConstants.VERSION;
 
@@ -50,8 +48,6 @@ class UcpCatalogResponseContractTest {
     private UcpCatalogApplicationService catalogService;
 
     private MockMvc mockMvc;
-    private final ObjectMapper objectMapper = new ObjectMapper();
-    private final PinnedUcpSchemaValidator schemaValidator = new PinnedUcpSchemaValidator();
 
     @BeforeEach
     void setUp() {
@@ -87,7 +83,7 @@ class UcpCatalogResponseContractTest {
                         .content(requestBody))
                 .andExpect(status().isOk())
                 .andReturn();
-        return objectMapper.readTree(result.getResponse().getContentAsString());
+        return json(result);
     }
 
     @Test

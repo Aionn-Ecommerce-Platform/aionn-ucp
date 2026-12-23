@@ -21,9 +21,7 @@ import com.aionn.ucp.application.UcpProtocolConstants;
 import com.aionn.ucp.application.cart.UcpCartApplicationService;
 import com.aionn.ucp.application.order.UcpOrderApplicationService;
 import com.aionn.ucp.application.port.out.UcpIdentityLinkPort;
-import com.aionn.ucp.infrastructure.schema.PinnedUcpSchemaValidator;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -52,7 +50,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * satisfy the pinned UCP 2026-08-25 JSON Schemas.
  */
 @ExtendWith(MockitoExtension.class)
-class UcpCartOrderResponseContractTest {
+class UcpCartOrderResponseContractTest extends AbstractUcpRestContractTest {
 
     private static final String VERSION = UcpProtocolConstants.VERSION;
 
@@ -64,8 +62,6 @@ class UcpCartOrderResponseContractTest {
     private UcpIdentityLinkPort identityLinkPort;
 
     private MockMvc mockMvc;
-    private final ObjectMapper objectMapper = new ObjectMapper();
-    private final PinnedUcpSchemaValidator schemaValidator = new PinnedUcpSchemaValidator();
 
     @BeforeEach
     void setUp() {
@@ -128,7 +124,7 @@ class UcpCartOrderResponseContractTest {
                         .content("{\"line_items\":[{\"item\":{\"id\":\"sku-1\"},\"quantity\":1}]}"))
                 .andExpect(status().isCreated())
                 .andReturn();
-        JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+        JsonNode body = json(result);
 
         assertThatCode(() -> schemaValidator.validate(UcpProtocolConstants.CART_SCHEMA_URI, body))
                 .doesNotThrowAnyException();
@@ -140,7 +136,7 @@ class UcpCartOrderResponseContractTest {
         MvcResult result = mockMvc.perform(get("/ucp/v1/carts/cart_123"))
                 .andExpect(status().isOk())
                 .andReturn();
-        JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+        JsonNode body = json(result);
 
         assertThatCode(() -> schemaValidator.validate(UcpProtocolConstants.CART_SCHEMA_URI, body))
                 .doesNotThrowAnyException();
@@ -159,7 +155,7 @@ class UcpCartOrderResponseContractTest {
                         .accept(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk())
                 .andReturn();
-        JsonNode body = objectMapper.readTree(result.getResponse().getContentAsString());
+        JsonNode body = json(result);
 
         assertThatCode(() -> schemaValidator.validate(UcpProtocolConstants.ORDER_SCHEMA_URI, body))
                 .doesNotThrowAnyException();
