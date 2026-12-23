@@ -25,4 +25,5 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x ./gradlew
+          ./gradlew test --tests "*ContractTest" --no-daemon
           ./gradlew test bootJar --no-daemon
