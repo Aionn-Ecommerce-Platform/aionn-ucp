@@ -12,6 +12,13 @@ public record UcpMessage(
         String path,
         @JsonProperty("content_type") String contentType) {
 
+    public UcpMessage {
+        if (severity != null && !java.util.Set.of(
+                "recoverable", "requires_buyer_input", "requires_buyer_review", "unrecoverable").contains(severity)) {
+            severity = SEVERITY_UNRECOVERABLE;
+        }
+    }
+
     public static final String SEVERITY_RECOVERABLE = "recoverable";
     public static final String SEVERITY_REQUIRES_BUYER_INPUT = "requires_buyer_input";
     public static final String SEVERITY_REQUIRES_BUYER_REVIEW = "requires_buyer_review";

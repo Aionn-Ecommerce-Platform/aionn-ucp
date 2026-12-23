@@ -17,12 +17,16 @@ import com.aionn.ucp.application.checkout.UcpCheckoutApplicationService;
 import com.aionn.ucp.application.order.UcpOrderApplicationService;
 import com.aionn.ucp.application.port.out.commerce.UserRoleQueryPort;
 import com.aionn.ucp.domain.exception.UcpProtocolException;
+import com.aionn.ucp.infrastructure.web.idempotency.IdempotencyProperties;
+import com.aionn.ucp.infrastructure.web.idempotency.IdempotencyRecord;
+import com.aionn.ucp.infrastructure.web.idempotency.RedisIdempotencyStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
@@ -32,7 +36,9 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.Authentication;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -40,6 +46,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -60,8 +67,11 @@ class UcpMcpControllerTest {
     private UcpCallerResolver callerResolver;
     @Mock
     private UserRoleQueryPort userRoleQueryPort;
+    @Mock
+    private RedisIdempotencyStore idempotencyStore;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final IdempotencyProperties idempotencyProperties = new IdempotencyProperties();
+    private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
     private UcpMcpController controller;
     private Authentication authentication;
     private MockHttpServletRequest request;
@@ -69,7 +79,7 @@ class UcpMcpControllerTest {
     @BeforeEach
     void setUp() {
         controller = new UcpMcpController(catalogService, cartService, checkoutService, orderService,
-                accountService, callerResolver, userRoleQueryPort, mapper);
+                accountService, callerResolver, userRoleQueryPort, mapper, idempotencyStore, idempotencyProperties);
         authentication = new UsernamePasswordAuthenticationToken("user-1", null, List.of());
         request = new MockHttpServletRequest();
         org.mockito.Mockito.lenient().when(callerResolver.resolveUserId(any(), any(HttpServletRequest.class)))
@@ -317,4 +327,100 @@ class UcpMcpControllerTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
     }
+
+    private String createCartArguments() {
+        return "{\"line_items\":[{\"item\":{\"id\":\"sku-1\"},\"quantity\":1}]}";
+    }
+
+    @Test
+    void keyedMcpMutationReplaysStoredResponseForSameCallerAndArguments() throws Exception {
+        request.addHeader("Idempotency-Key", "key-1");
+        request.addHeader("X-UCP-Api-Key", "agent-key-1");
+        UcpCartResponse cart = new UcpCartResponse(UcpResponseMetadata.success("2026-08-25"),
+                "cart-1", "VND", List.of(), List.of(), null, null);
+        when(cartService.createCart(any(), eq("user-1"))).thenReturn(cart);
+        when(idempotencyStore.find(anyString())).thenReturn(Optional.empty());
+        when(idempotencyStore.beginProcessing(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+
+        JsonNode first = callTool("create_cart", createCartArguments());
+
+        assertThat(first.path("isError").asBoolean()).isFalse();
+        assertThat(first.at("/structuredContent/id").asText()).isEqualTo("cart-1");
+        ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<String> hash = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<IdempotencyRecord.StoredHttpResponse> stored =
+                ArgumentCaptor.forClass(IdempotencyRecord.StoredHttpResponse.class);
+        verify(idempotencyStore).beginProcessing(key.capture(), hash.capture(), any(Duration.class));
+        verify(idempotencyStore).saveCompleted(eq(key.getValue()), eq(hash.getValue()), stored.capture(), any(Duration.class));
+        assertThat(key.getValue()).startsWith("mcp:idempotency:create_cart:");
+        assertThat(key.getValue()).doesNotContain("agent-key-1");
+        assertThat(stored.getValue().bodyJson()).contains("cart-1");
+
+        when(idempotencyStore.find(anyString())).thenReturn(Optional.of(
+                IdempotencyRecord.completed(hash.getValue(), stored.getValue())));
+        JsonNode replay = callTool("create_cart", createCartArguments());
+
+        assertThat(replay.path("isError").asBoolean()).isFalse();
+        assertThat(replay.at("/structuredContent/id").asText()).isEqualTo("cart-1");
+        verify(cartService, times(1)).createCart(any(), eq("user-1"));
+    }
+
+    @Test
+    void keyedMcpMutationRunsAuthorizationBeforeReplayLookup() throws Exception {
+        String args = "{\"checkout_id\":\"chk_1\",\"payment\":{\"instruments\":[{\"id\":\"instr_vnpay_1\","
+                + "\"handler_id\":\"vnpay\",\"type\":\"bank\",\"selected\":true}]}}";
+        request.addHeader("Idempotency-Key", "key-1");
+        when(userRoleQueryPort.hasRole("user-1", "BUYER")).thenReturn(false);
+
+        JsonNode denied = callTool("complete_checkout", args);
+
+        assertThat(denied.path("isError").asBoolean()).isTrue();
+        assertThat(denied.at("/content/0/text").asText()).contains("buyer_role_required");
+        verify(idempotencyStore, never()).find(anyString());
+        verify(checkoutService, never()).completeCheckout(anyString(), any(), anyString());
+    }
+
+    @Test
+    void keyedMcpMutationRejectsOverlappingProcessingClaim() throws Exception {
+        request.addHeader("Idempotency-Key", "key-busy");
+        when(idempotencyStore.find(anyString())).thenReturn(Optional.empty());
+        when(idempotencyStore.beginProcessing(anyString(), anyString(), any(Duration.class))).thenReturn(false);
+
+        JsonNode busy = callTool("create_cart", createCartArguments());
+
+        assertThat(busy.path("isError").asBoolean()).isTrue();
+        assertThat(busy.at("/content/0/text").asText()).contains("idempotency_conflict");
+        verify(cartService, never()).createCart(any(), anyString());
+    }
+
+    @Test
+    void keyedMcpMutationReleasesClaimWhenToolFailsSoRetryCanRecover() throws Exception {
+        request.addHeader("Idempotency-Key", "key-retry");
+        when(idempotencyStore.find(anyString())).thenReturn(Optional.empty());
+        when(idempotencyStore.beginProcessing(anyString(), anyString(), any(Duration.class))).thenReturn(true);
+        when(cartService.createCart(any(), eq("user-1"))).thenThrow(
+                new UcpProtocolException(400, "invalid_request", "Bad cart", "unrecoverable"));
+
+        JsonNode failed = callTool("create_cart", createCartArguments());
+
+        assertThat(failed.path("isError").asBoolean()).isTrue();
+        assertThat(failed.at("/content/0/text").asText()).contains("invalid_request");
+        ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+        verify(idempotencyStore).beginProcessing(key.capture(), anyString(), any(Duration.class));
+        verify(idempotencyStore).delete(key.getValue());
+        verify(idempotencyStore, never()).saveCompleted(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void readOnlyMcpToolIgnoresIdempotencyKeyAndPollsFreshState() throws Exception {
+        request.addHeader("Idempotency-Key", "key-poll");
+        when(checkoutService.getCheckout("chk_1", "user-1")).thenReturn(null);
+
+        JsonNode result = callTool("get_checkout", "{\"checkout_id\":\"chk_1\"}");
+
+        assertThat(result.path("isError").asBoolean()).isFalse();
+        verify(idempotencyStore, never()).find(anyString());
+        verify(idempotencyStore, never()).beginProcessing(anyString(), anyString(), any());
+    }
+
 }

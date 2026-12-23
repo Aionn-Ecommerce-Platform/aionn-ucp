@@ -3,8 +3,8 @@
 **Protocol baseline:** `2026-08-25` (`v2026-08-25`, commit `cd78fb38e819de77d9b527d110476eccb876f1bd`).
 Pinned schemas, REST service descriptions, and contract verification bundles are located in:
 
-- Runtime schemas: [`src/main/resources/ucp/2026-08-25/`](../../src/main/resources/ucp/2026-08-25/)
-- Contract test bundle: [`src/test/resources/ucp-contract/2026-08-25/`](../../src/test/resources/ucp-contract/2026-08-25/)
+- Runtime schemas: [`src/main/resources/ucp/2026-08-25/`](../src/main/resources/ucp/2026-08-25/)
+- Contract test bundle: [`src/test/resources/ucp-contract/2026-08-25/`](../src/test/resources/ucp-contract/2026-08-25/)
 
 ---
 
