@@ -66,7 +66,7 @@ public class IdempotencyResponseBodyAdvice implements ResponseBodyAdvice<Object>
                 : selectedContentType.toString();
         String bodyJson;
         try {
-            bodyJson = objectMapper.writeValueAsString(body);
+            bodyJson = body == null ? "" : objectMapper.writeValueAsString(body);
         } catch (IOException ex) {
             throw new IllegalStateException("Failed to serialize idempotent response body", ex);
         }

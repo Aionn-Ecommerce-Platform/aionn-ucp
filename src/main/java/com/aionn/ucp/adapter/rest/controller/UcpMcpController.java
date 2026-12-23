@@ -19,11 +19,17 @@ import com.aionn.ucp.domain.exception.UcpProtocolException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.NullNode;
 import jakarta.servlet.http.HttpServletRequest;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -38,7 +44,10 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.aionn.ucp.infrastructure.web.idempotency.IdempotentRequest;
+import com.aionn.ucp.infrastructure.web.idempotency.IdempotencyProperties;
+import com.aionn.ucp.infrastructure.web.idempotency.IdempotencyRecord;
+import com.aionn.ucp.infrastructure.web.idempotency.RedisIdempotencyStore;
+import com.fasterxml.jackson.core.type.TypeReference;
 
 // Streamable HTTP MCP binding for UCP shopping tools (JSON-RPC 2.0 over POST /ucp/mcp).
 @Slf4j
@@ -101,8 +110,14 @@ public class UcpMcpController {
     private final UcpCallerResolver callerResolver;
     private final UserRoleQueryPort userRoleQueryPort;
     private final ObjectMapper objectMapper;
+    private final RedisIdempotencyStore idempotencyStore;
+    private final IdempotencyProperties idempotencyProperties;
 
-    @IdempotentRequest(ttlSeconds = com.aionn.ucp.application.UcpProtocolConstants.IDEMPOTENCY_TTL_SECONDS, required = false)
+    private static final String IDEMPOTENCY_HEADER = "Idempotency-Key";
+    private static final Set<String> MUTATING_TOOL_NAMES = Set.of(
+            "create_cart", "update_cart", "cancel_cart",
+            "create_checkout", "update_checkout", "complete_checkout", "cancel_checkout");
+
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Object> handle(@RequestBody(required = false) String rawBody,
@@ -228,6 +243,13 @@ public class UcpMcpController {
         try {
             String userId = callerResolver.resolveUserId(authentication, request);
             authorizeTool(toolName, userId, request);
+            String clientKey = request.getHeader(IDEMPOTENCY_HEADER);
+            if (idempotencyProperties != null && idempotencyProperties.isEnabled()
+                    && idempotencyStore != null
+                    && clientKey != null && !clientKey.isBlank()
+                    && MUTATING_TOOL_NAMES.contains(toolName)) {
+                return callMutatingToolIdempotently(toolName, arguments, userId, request, clientKey.trim());
+            }
             Object result = executeTool(toolName, arguments, userId);
             return successResult(result);
         } catch (McpToolException ex) {
@@ -301,6 +323,96 @@ public class UcpMcpController {
                     optionalInt(arguments, "limit", 20, 1, 50));
             default -> throw new McpToolException("unknown_tool", "Unknown tool: " + toolName);
         };
+    }
+
+    private Map<String, Object> callMutatingToolIdempotently(String toolName, Map<String, Object> arguments,
+            String userId, HttpServletRequest request, String clientKey) {
+        String scope = callerScope(userId, request);
+        String argumentsJson;
+        try {
+            argumentsJson = objectMapper.writeValueAsString(arguments);
+        } catch (Exception ex) {
+            argumentsJson = String.valueOf(arguments);
+        }
+        String requestHash = sha256Hex(toolName + "\n" + scope + "\n" + argumentsJson);
+        String redisKey = "mcp:idempotency:" + toolName + ":" + scope + ":" + requestHash + ":" + clientKey;
+        Optional<IdempotencyRecord> existing = idempotencyStore.find(redisKey);
+        if (existing.isPresent()) {
+            return replayStoredToolResponse(existing.get(), requestHash);
+        }
+        boolean claimed = idempotencyStore.beginProcessing(redisKey, requestHash,
+                Duration.ofSeconds(idempotencyProperties.getProcessingTtlSeconds()));
+        if (!claimed) {
+            Optional<IdempotencyRecord> raced = idempotencyStore.find(redisKey);
+            if (raced.isPresent()) {
+                return replayStoredToolResponse(raced.get(), requestHash);
+            }
+            throw new McpToolException("idempotency_conflict",
+                    "A request with the same Idempotency-Key is already being processed");
+        }
+        Map<String, Object> response;
+        try {
+            response = successResult(executeTool(toolName, arguments, userId));
+        } catch (RuntimeException ex) {
+            deleteIdempotencyClaimQuietly(redisKey);
+            throw ex;
+        }
+        try {
+            String bodyJson = objectMapper.writeValueAsString(response);
+            idempotencyStore.saveCompleted(redisKey, requestHash,
+                    new IdempotencyRecord.StoredHttpResponse(HttpStatus.OK.value(),
+                            MediaType.APPLICATION_JSON_VALUE, bodyJson),
+                    Duration.ofSeconds(UcpProtocolConstants.IDEMPOTENCY_TTL_SECONDS));
+        } catch (Exception ex) {
+            log.warn("MCP idempotency store failed for {}: {}", toolName, ex.getMessage());
+            deleteIdempotencyClaimQuietly(redisKey);
+        }
+        return response;
+    }
+
+    private Map<String, Object> replayStoredToolResponse(IdempotencyRecord record, String requestHash) {
+        if (!requestHash.equals(record.requestHash())) {
+            throw new McpToolException("idempotency_conflict",
+                    "Idempotency-Key was already used with a different request");
+        }
+        if (record.isProcessing()) {
+            throw new McpToolException("idempotency_in_progress",
+                    "A request with the same Idempotency-Key is already being processed");
+        }
+        if (record.isCompleted() && record.response() != null) {
+            try {
+                return objectMapper.readValue(record.response().bodyJson(),
+                        new TypeReference<LinkedHashMap<String, Object>>() { });
+            } catch (Exception ex) {
+                throw new McpToolException("idempotency_corrupt",
+                        "Stored idempotency response could not be read");
+            }
+        }
+        throw new McpToolException("idempotency_conflict", "Invalid idempotency record state");
+    }
+
+    private void deleteIdempotencyClaimQuietly(String redisKey) {
+        try {
+            idempotencyStore.delete(redisKey);
+        } catch (RuntimeException ex) {
+            log.warn("Failed to release MCP idempotency claim {}: {}", redisKey, ex.getMessage());
+        }
+    }
+
+    private static String callerScope(String userId, HttpServletRequest request) {
+        String apiKey = request.getHeader(UcpAgentAuthenticationFilter.HEADER_API_KEY);
+        String agentFingerprint = apiKey == null || apiKey.isBlank()
+                ? "buyer" : sha256Hex(apiKey).substring(0, 16);
+        return sha256Hex((userId == null ? "anonymous" : userId) + "|" + agentFingerprint).substring(0, 32);
+    }
+
+    private static String sha256Hex(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 is unavailable", ex);
+        }
     }
 
     private Map<String, Object> successResult(Object result) {
