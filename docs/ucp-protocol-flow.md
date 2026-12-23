@@ -104,7 +104,7 @@ sequenceDiagram
 ### Flow 1: Business Profile Discovery
 
 - **Endpoint**: `GET /.well-known/ucp`
-- **Controller**: [`DiscoveryController`](../../src/main/java/com/aionn/ucp/adapter/rest/controller/DiscoveryController.java)
+- **Controller**: [`DiscoveryController`](../src/main/java/com/aionn/ucp/adapter/rest/controller/DiscoveryController.java)
 - **Validation**: `BusinessProfileValidationPort` (`PinnedBusinessProfileValidator`) validates the generated profile against the pinned UCP schema at construction time and enforces UCP authority binding for every advertised capability and payment-handler `schema` URL; `UcpSigningPort` publishes the Ed25519 public JWK set when signing is configured.
 - **Mechanism**:
   1. Reads service endpoint, active capability flags and signing keys from `UcpProperties` / `UcpSigningPort`.
@@ -120,10 +120,10 @@ sequenceDiagram
   - `POST /ucp/v1/identity/links`: Establish connection between an external platform subject and internal Aionn customer.
   - `GET /ucp/v1/identity/links/{platformId}/{platformSubject}`: Query link status.
   - `DELETE /ucp/v1/identity/links/{platformId}/{platformSubject}`: Revoke link.
-- **Controller**: [`UcpIdentityController`](../../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpIdentityController.java)
+- **Controller**: [`UcpIdentityController`](../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpIdentityController.java)
 - **Port**: `UcpIdentityLinkPort` (durable `JpaUcpIdentityLinkAdapter` is primary; the in-memory adapter remains for tests)
 - **Security**: IDOR protection ensures callers can only manipulate links authorized for their authenticated subject context.
-- **Consumption**: Cart, checkout and order requests resolve the linked customer via [`UcpCallerResolver`](../../src/main/java/com/aionn/ucp/adapter/rest/support/UcpCallerResolver.java). A platform credential sends `X-UCP-Subject`; the platform id is always taken from the credential, never from the header.
+- **Consumption**: Cart, checkout and order requests resolve the linked customer via [`UcpCallerResolver`](../src/main/java/com/aionn/ucp/adapter/rest/support/UcpCallerResolver.java). A platform credential sends `X-UCP-Subject`; the platform id is always taken from the credential, never from the header.
 
 ### Flow 3: Catalog Search & Lookup
 
@@ -131,8 +131,8 @@ sequenceDiagram
   - `POST /ucp/v1/catalog/search`: Multi-criteria search with keywords, category, and price range.
   - `POST /ucp/v1/catalog/lookup`: Batch lookup of items by SKUs/IDs.
   - `POST /ucp/v1/catalog/product`: Detailed view of a single product.
-- **Controller**: [`UcpCatalogController`](../../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpCatalogController.java)
-- **Application Service**: [`UcpCatalogApplicationService`](../../src/main/java/com/aionn/ucp/application/catalog/UcpCatalogApplicationService.java), backed by `CatalogQueryPort` over ordering-service's internal UCP API (HTTP or gRPC).
+- **Controller**: [`UcpCatalogController`](../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpCatalogController.java)
+- **Application Service**: [`UcpCatalogApplicationService`](../src/main/java/com/aionn/ucp/application/catalog/UcpCatalogApplicationService.java), backed by `CatalogQueryPort` over ordering-service's internal UCP API (HTTP or gRPC).
 - **Validation**: Incoming requests are validated against the pinned canonical request schemas (`requests/catalog-search.json`, `catalog-lookup.json`, `catalog-product.json`) in addition to DTO binding; failures return `400 invalid_request`. Outgoing responses are verified against pinned `schemas/shopping/catalog_search.json` and `catalog_lookup.json`; prices are converted into minor units.
 
 ### Flow 4: Cart Lifecycle
@@ -142,8 +142,8 @@ sequenceDiagram
   - `GET /ucp/v1/carts/{id}`: Retrieve cart status and line items.
   - `PUT /ucp/v1/carts/{id}`: Replace/update line items.
   - `POST /ucp/v1/carts/{id}/cancel`: Clear/abandon cart.
-- **Controller**: [`UcpCartController`](../../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpCartController.java)
-- **Application Service**: [`UcpCartApplicationService`](../../src/main/java/com/aionn/ucp/application/cart/UcpCartApplicationService.java), backed by `CartOperationsPort` over ordering-service's internal UCP API (HTTP or gRPC).
+- **Controller**: [`UcpCartController`](../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpCartController.java)
+- **Application Service**: [`UcpCartApplicationService`](../src/main/java/com/aionn/ucp/application/cart/UcpCartApplicationService.java), backed by `CartOperationsPort` over ordering-service's internal UCP API (HTTP or gRPC).
 - **Integrity**: Ownership verification prevents cross-customer access; mixed-currency carts are rejected fail-closed. Mutating cart calls require `Idempotency-Key`.
 - **Discount extension**: Cart create/update accepts `discounts.codes` (up to three unique codes: platform, shop, and free-shipping voucher; applied through ordering-service `cartPort.applyVoucherCodes`, which stores platform/shop/shipping voucher slots on the cart). `codes: []` clears all voucher slots and omitting `codes` leaves them unchanged. Cart responses emit `discounts.codes` for all populated slots and validate against the Discount-composed cart schema.
 
@@ -155,8 +155,8 @@ sequenceDiagram
   - `PUT /ucp/v1/checkout-sessions/{id}`: Update checkout fields; every update must include a nonempty `line_items` list, while `buyer`, `context`, `payment`, `fulfillment`, and `discounts` are optional updates.
   - `POST /ucp/v1/checkout-sessions/{id}/complete`: Finalize checkout with a required `payment` object; the schema accepts `signals`/`attribution` and the service applies the payment instrument before placement.
   - `POST /ucp/v1/checkout-sessions/{id}/cancel`: Cancel an incomplete session.
-- **Controller**: [`UcpCheckoutController`](../../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpCheckoutController.java)
-- **Application Service**: [`UcpCheckoutApplicationService`](../../src/main/java/com/aionn/ucp/application/checkout/UcpCheckoutApplicationService.java)
+- **Controller**: [`UcpCheckoutController`](../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpCheckoutController.java)
+- **Application Service**: [`UcpCheckoutApplicationService`](../src/main/java/com/aionn/ucp/application/checkout/UcpCheckoutApplicationService.java)
 - **Session Store**: `UcpCheckoutSessionPort` tracks protocol lifecycle states (`incomplete`, `completing`, `complete_in_progress`, `completed`, `canceled`). Expired incomplete sessions are evicted; completed/canceled sessions are retained for `aionn.ucp.session-cleanup.retention-days` so order lookups, webhooks, and idempotent `complete` retries still resolve.
 - **Discount extension**: Checkout creation/update accepts `discounts.codes` (up to three unique codes per checkout: platform, shop, and free-shipping voucher; `codes: []` clears the list and omitting `codes` leaves it unchanged; checkout creation from `cart_id` inherits the cart's voucher codes unless overridden; the legacy non-canonical `voucher_code` field is no longer read). The checkout session persists the codes in `voucher_codes` (JSONB) and forwards them as `voucherCodes` on completion; ordering-service classifies them from promotion voucher metadata into platform/shop/shipping slots (one per slot, rejecting unknown or duplicate-slot codes). Outgoing checkout responses include `discounts.applied` and validate against the composed Discount extension schema; the `discount` total is emitted as a negative signed amount per the pinned total schema. Ordering-service's `OrderingCheckoutQuoteAdapter` previews each classified voucher through promotion without reserving or consuming it (platform then shop against the remaining goods subtotal, shipping against the shipping fee) and returns per-code `appliedDiscounts`; completed checkouts pass the order ID so already-applied vouchers replay correctly, while the placed order remains the authoritative total.
 - **Payment fields**: Completion selects the `selected=true` instrument (or first instrument) and requires a handler ID advertised in discovery; any other handler is rejected with `400 invalid_request` before an order is placed. For the Stripe handler (`stripe_tokenizer`), it validates the `saved_payment_method` credential shape, verifies the saved payment method id belongs to the authenticated buyer (listed via `list_payment_methods`), sends it once to ordering-service's internal saved-payment endpoint (`POST /internal/ucp/payments/initiate-saved`, with a storefront `return_url` for 3DS), and requires a captured Stripe PaymentIntent or a hosted challenge URL before completing. Raw card details and Stripe `pm_...` tokens are rejected. If Stripe requires 3DS, the checkout response is `complete_in_progress` with a `dev.ucp.common.payment.three_ds_challenge` Action and `continue_url`; the agent presents the URL and calls Get Checkout, which syncs the payment via `POST /internal/ucp/payments/{paymentId}/sync` and moves the session to `completed` when captured or `canceled` when authentication fails. Checkout responses carrying Payment Authentication actions are validated against the pinned composed `common/payment_authentication.json` schema. Device data collection is not emitted because the Stripe PaymentIntent flow does not require a separate collection surface. The checkout session persists only display-safe payment metadata (`id`, `handler_id`, `type`, `selected`, `billing_address`, `display`) plus internal payment/action correlation keys hidden from responses; the credential is stripped before persistence, never echoed in responses, and never logged. For the VNPay handler (`vnpay`), no credential is required; UCP places the order with `paymentMethodId=vnpay`, calls ordering-service's internal `POST /internal/ucp/payments/initiate-redirect` endpoint, and returns `complete_in_progress` with the signed VNPay payment URL in `continue_url` (no 3DS Action). The agent or platform presents `continue_url` in a browser-capable surface; after the buyer pays on VNPay, the return/IPN callback confirms or fails the payment and Get Checkout syncs it via `POST /internal/ucp/payments/{paymentId}/sync` to `completed` or `canceled`. For the Cash on Delivery handler (`cod`), no credential is required and the order is placed with `paymentMethodId=cod`.
@@ -170,7 +170,7 @@ sequenceDiagram
 ### Flow 5b: MCP Binding (`POST /ucp/mcp`)
 
 - **Endpoint**: `POST /ucp/mcp` (Streamable HTTP, JSON-RPC 2.0, stateless; `GET` returns 405 because server-initiated SSE streams are not offered). Protected by the same `X-UCP-Api-Key`/buyer/platform credential filters as the REST endpoints; `UcpScopePolicy` enforces scopes per MCP tool call.
-- **Controller**: [`UcpMcpController`](../../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpMcpController.java) implements `initialize` (echoes the client protocol version and includes server instructions for payment handlers/defaults), `notifications/initialized` (202), `ping`, `tools/list`, and `tools/call`.
+- **Controller**: [`UcpMcpController`](../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpMcpController.java) implements `initialize` (echoes the client protocol version and includes server instructions for payment handlers/defaults), `notifications/initialized` (202), `ping`, `tools/list`, and `tools/call`.
 - **Tools**: `search_catalog`, `lookup_catalog`, `get_product`, `create_cart`, `get_cart`, `update_cart`, `cancel_cart`, `create_checkout`, `get_checkout`, `update_checkout`, `complete_checkout`, `cancel_checkout`, `get_order`, `list_payment_methods`, `list_my_vouchers`. Tools delegate to the same application services as the REST controllers (schema validation, payment redaction, idempotent checkout completion, and failure paths remain in the application layer).
 - **Scope mapping**: catalog tools are public; cart writes require `ucp.cart.write`/`WRITE_CART`; checkout writes require `ucp.checkout.write`/`WRITE_CART`; checkout reads require `ucp.checkout.read`/`READ_CART`; `complete_checkout` requires `ucp.checkout.complete`/`PLACE_ORDERS` and a `BUYER` owner; `get_order` requires `ucp.order.read`/`READ_ORDERS`. Agent credentials are checked per tool; buyer JWT/platform credentials bypass agent scope checks as on REST.
 - **Errors**: UCP protocol failures (`UcpProtocolException`) are returned as MCP tool results with `isError: true` and the UCP error code/message/path; malformed JSON-RPC returns standard JSON-RPC errors (`-32700`, `-32600`, `-32601`, `-32602`).
@@ -181,10 +181,10 @@ sequenceDiagram
   - Inbound Query: `GET /ucp/v1/orders/{id}` retrieves order status conforming to `schemas/shopping/order.json`.
   - Outbound Webhook: Dispatched to client's `context.webhook_url` when internal order lifecycle events occur.
 - **Listener & Dispatcher**:
-  - [`UcpInternalEventController`](../../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpInternalEventController.java) receives `POST /internal/ucp/events` protected by `X-Internal-Token` (`UCP_INTERNAL_TOKEN`) and forwards the payload to [`UcpOrderEventListener`](../../src/main/java/com/aionn/ucp/infrastructure/webhook/UcpOrderEventListener.java). The caller is ordering-service's `UcpOrderEventForwarder`, which posts outbox order events to `UCP_EVENT_URL` (`http://aionn-ucp:8081/internal/ucp/events`) using the shared `INTERNAL_UCP_TOKEN`.
+  - [`UcpInternalEventController`](../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpInternalEventController.java) receives `POST /internal/ucp/events` protected by `X-Internal-Token` (`UCP_INTERNAL_TOKEN`) and forwards the payload to [`UcpOrderEventListener`](../src/main/java/com/aionn/ucp/infrastructure/webhook/UcpOrderEventListener.java). The caller is ordering-service's `UcpOrderEventForwarder`, which posts outbox order events to `UCP_EVENT_URL` (`http://aionn-ucp:8081/internal/ucp/events`) using the shared `INTERNAL_UCP_TOKEN`.
   - `UcpOrderEventListener` handles `order.placed`, `order.approved`, `order.shipped`, `order.completed`, and `order.cancelled` events. It reuses the source event ID/timestamp and writes a durable delivery row only when the order has a UCP checkout session with a `context.webhook_url`.
-  - [`UcpWebhookDeliveryScheduler`](../../src/main/java/com/aionn/ucp/infrastructure/webhook/UcpWebhookDeliveryScheduler.java): retries pending deliveries with exponential backoff and marks exhausted rows `DEAD`.
-  - [`RestClientUcpWebhookDispatcher`](../../src/main/java/com/aionn/ucp/infrastructure/webhook/RestClientUcpWebhookDispatcher.java): sends HTTP POST webhooks with SSRF protection (rejecting private/internal/loopback/metadata destinations), timeout enforcement, HMAC `X-UCP-Signature` headers when `UCP_WEBHOOK_SECRET` is configured, and optional RFC 9421 Ed25519 signatures.
+  - [`UcpWebhookDeliveryScheduler`](../src/main/java/com/aionn/ucp/infrastructure/webhook/UcpWebhookDeliveryScheduler.java): retries pending deliveries with exponential backoff and marks exhausted rows `DEAD`.
+  - [`RestClientUcpWebhookDispatcher`](../src/main/java/com/aionn/ucp/infrastructure/webhook/RestClientUcpWebhookDispatcher.java): sends HTTP POST webhooks with SSRF protection (rejecting private/internal/loopback/metadata destinations), timeout enforcement, HMAC `X-UCP-Signature` headers when `UCP_WEBHOOK_SECRET` is configured, and optional RFC 9421 Ed25519 signatures.
 
 ---
 
@@ -224,7 +224,7 @@ Internal system exceptions are never exposed to external clients. All errors are
 ### Authentication, Scopes & Identity Resolution
 
 Every protected UCP request (everything except discovery and `catalog.*`) is processed by
-`UcpBuyerAuthenticationFilter` and [`UcpAgentAuthenticationFilter`](../../src/main/java/com/aionn/ucp/adapter/rest/filter/UcpAgentAuthenticationFilter.java):
+`UcpBuyerAuthenticationFilter` and [`UcpAgentAuthenticationFilter`](../src/main/java/com/aionn/ucp/adapter/rest/filter/UcpAgentAuthenticationFilter.java):
 
 1. **Buyer JWT** (`Authorization: Bearer ...`): `UcpBuyerAuthenticationFilter` validates it through ordering-service's `/internal/ucp/auth/me` (with `X-Internal-Token` and the bearer token); the principal is the Aionn customer. Buyer requests do not run through `UcpScopePolicy`; placing an order still checks that the buyer is not an admin/staff role.
 2. **Agent API key** (`X-UCP-Api-Key`): resolved through the `AgentCredentialPort` against `agent_identities` (SHA-256 key hash, `ACTIVE` status, expiry). The agent authenticates **as its owner** and must satisfy `UcpScopePolicy`. Placing an order is buyer-only, so admin/staff owners are rejected.
@@ -235,7 +235,7 @@ provisioned by the business, so a self-asserted platform profile is never treate
 the effective platform comes from the API key, and the buyer comes from the JWT/agent owner or a
 durable identity link.
 
-**Agent API key scopes** are enforced per capability by [`UcpScopePolicy`](../../src/main/java/com/aionn/ucp/application/policy/UcpScopePolicy.java).
+**Agent API key scopes** are enforced per capability by [`UcpScopePolicy`](../src/main/java/com/aionn/ucp/application/policy/UcpScopePolicy.java).
 The agent identity store is the source of truth; UCP-specific scopes are preferred, and the legacy
 permission names remain accepted for compatibility. The table below applies to agent API keys only;
 platform keys bypass it and buyer JWTs use ownership/role checks.

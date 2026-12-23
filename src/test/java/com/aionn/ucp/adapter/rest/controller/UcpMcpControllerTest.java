@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import com.aionn.ucp.infrastructure.web.idempotency.IdempotentRequest;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -301,6 +302,18 @@ class UcpMcpControllerTest {
 
         JsonNode booleanId = post("{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"tools/list\"}");
         assertThat(booleanId.at("/error/code").asInt()).isEqualTo(-32600);
+    }
+
+    @Test
+    void httpHandlerAcceptsOptionalIdempotencyKeyForSafeRetries() throws Exception {
+        var method = UcpMcpController.class.getMethod("handle", String.class,
+                org.springframework.security.core.Authentication.class,
+                jakarta.servlet.http.HttpServletRequest.class);
+        IdempotentRequest annotation = method.getAnnotation(IdempotentRequest.class);
+        org.junit.jupiter.api.Assertions.assertNotNull(annotation);
+        org.junit.jupiter.api.Assertions.assertFalse(annotation.required());
+        org.junit.jupiter.api.Assertions.assertEquals(
+                com.aionn.ucp.application.UcpProtocolConstants.IDEMPOTENCY_TTL_SECONDS, annotation.ttlSeconds());
     }
 
     @Test

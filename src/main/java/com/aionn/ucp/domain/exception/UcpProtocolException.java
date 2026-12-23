@@ -18,8 +18,15 @@ public class UcpProtocolException extends DomainException {
             Throwable cause) {
         super("ucp", errorCode, message, cause);
         this.statusCode = statusCode;
-        this.severity = severity;
+        this.severity = normalizeSeverity(severity);
         this.path = path;
+    }
+
+    private static String normalizeSeverity(String severity) {
+        return switch (severity == null ? "" : severity) {
+            case "recoverable", "requires_buyer_input", "requires_buyer_review", "unrecoverable" -> severity;
+            default -> "unrecoverable";
+        };
     }
 
     public int getStatusCode() {

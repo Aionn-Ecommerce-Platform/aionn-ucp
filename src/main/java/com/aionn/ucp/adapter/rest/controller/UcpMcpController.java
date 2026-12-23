@@ -38,6 +38,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.aionn.ucp.infrastructure.web.idempotency.IdempotentRequest;
 
 // Streamable HTTP MCP binding for UCP shopping tools (JSON-RPC 2.0 over POST /ucp/mcp).
 @Slf4j
@@ -101,6 +102,7 @@ public class UcpMcpController {
     private final UserRoleQueryPort userRoleQueryPort;
     private final ObjectMapper objectMapper;
 
+    @IdempotentRequest(ttlSeconds = com.aionn.ucp.application.UcpProtocolConstants.IDEMPOTENCY_TTL_SECONDS, required = false)
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<Object> handle(@RequestBody(required = false) String rawBody,
