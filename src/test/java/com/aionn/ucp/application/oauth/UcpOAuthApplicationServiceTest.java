@@ -9,14 +9,10 @@ import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.TokenResponse;
 import com.aionn.ucp.application.policy.UcpScopePolicy;
 import com.aionn.ucp.application.port.out.UcpOAuthClientPort;
 import com.aionn.ucp.application.port.out.UcpOAuthClientPort.OAuthClient;
-import com.aionn.ucp.application.port.out.UcpOAuthStorePort;
 import com.aionn.ucp.infrastructure.adapter.InMemoryUcpIdentityLinkAdapter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.net.URI;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -39,7 +35,7 @@ class UcpOAuthApplicationServiceTest {
     private static final String SCOPES = UcpOAuthScopes.CHECKOUT_MANAGE + " " + UcpOAuthScopes.ORDER_READ;
 
     private final MutableClock clock = new MutableClock(Instant.parse("2026-12-24T08:00:00Z"));
-    private InMemoryStore store;
+    private InMemoryOAuthStore store;
     private InMemoryUcpIdentityLinkAdapter links;
     private UcpOAuthApplicationService service;
 
@@ -50,7 +46,7 @@ class UcpOAuthApplicationServiceTest {
 
     @BeforeEach
     void setUp() {
-        store = new InMemoryStore();
+        store = new InMemoryOAuthStore();
         links = new InMemoryUcpIdentityLinkAdapter(clock);
         UcpOAuthClientPort clients = new UcpOAuthClientPort() {
             @Override
@@ -347,14 +343,7 @@ class UcpOAuthApplicationServiceTest {
     }
 
     private static Map<String, String> query(String url) {
-        Map<String, String> out = new LinkedHashMap<>();
-        String raw = URI.create(url).getRawQuery();
-        for (String pair : raw.split("&")) {
-            int eq = pair.indexOf('=');
-            out.put(URLDecoder.decode(pair.substring(0, eq), StandardCharsets.UTF_8),
-                    URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8));
-        }
-        return out;
+        return OAuthTestSupport.query(url);
     }
 
     private static final class MutableClock extends Clock {
@@ -381,53 +370,6 @@ class UcpOAuthApplicationServiceTest {
         @Override
         public Instant instant() {
             return now;
-        }
-    }
-
-    /** In-memory {@link UcpOAuthStorePort} with the same semantics as the JPA adapter. */
-    private static final class InMemoryStore implements UcpOAuthStorePort {
-        private final Map<String, AuthorizationCode> codes = new HashMap<>();
-        private final Map<String, Instant> consumed = new HashMap<>();
-        private final Map<String, TokenRecord> tokens = new HashMap<>();
-
-        @Override
-        public void saveCode(AuthorizationCode code) {
-            codes.put(code.codeHash(), code);
-        }
-
-        @Override
-        public Optional<AuthorizationCode> consumeCode(String codeHash, Instant now) {
-            if (!codes.containsKey(codeHash) || consumed.containsKey(codeHash)) {
-                return Optional.empty();
-            }
-            consumed.put(codeHash, now);
-            return Optional.of(codes.get(codeHash));
-        }
-
-        @Override
-        public void saveToken(TokenRecord token) {
-            tokens.put(token.tokenHash(), token);
-        }
-
-        @Override
-        public Optional<TokenRecord> findToken(String tokenHash) {
-            return Optional.ofNullable(tokens.get(tokenHash));
-        }
-
-        @Override
-        public void revokeToken(String tokenHash, Instant now) {
-            tokens.replaceAll((k, t) -> (k.equals(tokenHash) || tokenHash.equals(t.refreshHash()))
-                    && t.revokedAt() == null ? revoked(t, now) : t);
-        }
-
-        @Override
-        public void revokeByLink(String linkId, Instant now) {
-            tokens.replaceAll((k, t) -> linkId.equals(t.linkId()) && t.revokedAt() == null ? revoked(t, now) : t);
-        }
-
-        private static TokenRecord revoked(TokenRecord t, Instant now) {
-            return new TokenRecord(t.tokenHash(), t.tokenType(), t.clientId(), t.customerId(), t.linkId(),
-                    t.scopes(), t.refreshHash(), t.issuedAt(), t.expiresAt(), now);
         }
     }
 }
