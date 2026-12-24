@@ -108,8 +108,18 @@ def check_mcp_tools(base, access, checker):
     rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
            "params": {"name": "list_payment_methods", "arguments": {}}}
     status, body, _ = call(base, "POST", "/ucp/mcp", rpc, {"Authorization": "Bearer " + access})
-    is_error = isinstance(body, dict) and (body.get("error") or (body.get("result") or {}).get("isError"))
-    checker.check("MCP list_payment_methods as linked customer", status == 200 and not is_error,
+    result = body.get("result") if isinstance(body, dict) else None
+    is_error = not isinstance(result, dict) or bool(body.get("error")) or bool(result.get("isError"))
+    payload = result.get("structuredContent") if isinstance(result, dict) else None
+    if not isinstance(payload, dict):
+        try:
+            content = (result.get("content") or [{}])[0] if isinstance(result, dict) else {}
+            payload = json.loads(content.get("text", "{}"))
+        except (ValueError, AttributeError, IndexError):
+            payload = {}
+    valid_response = (isinstance(body, dict) and body.get("jsonrpc") == "2.0" and body.get("id") == 1
+                      and isinstance(payload, dict) and isinstance(payload.get("payment_methods"), list))
+    checker.check("MCP list_payment_methods as linked customer", status == 200 and not is_error and valid_response,
                   json.dumps(body)[:200])
 
     rpc_cart = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",

@@ -233,6 +233,33 @@ class UcpOAuthClientRegistrationServiceTest {
                         ex -> assertThat(ex.getError()).isEqualTo("invalid_client_metadata"));
     }
 
+    @Test
+    void limitsAnonymousRegistrationsPerCallerAndGlobalClientCount() {
+        UcpOAuthClientRegistrationService limited = new UcpOAuthClientRegistrationService(clients,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        for (int i = 0; i < UcpOAuthClientRegistrationService.MAX_REGISTRATIONS_PER_HOUR; i++) {
+            limited.register(metadata("https://agent.example/cb/" + i), "203.0.113.9");
+        }
+        assertThatThrownBy(() -> limited.register(metadata("https://agent.example/cb/over"), "203.0.113.9"))
+                .isInstanceOfSatisfying(UcpOAuthException.class, ex -> {
+                    assertThat(ex.getError()).isEqualTo("temporarily_unavailable");
+                    assertThat(ex.getStatus()).isEqualTo(429);
+                });
+        // A different caller still has its own quota.
+        assertThat(limited.register(metadata("https://agent.example/cb/other"), "203.0.113.10").clientId())
+                .startsWith(UcpOAuthClientRegistrationService.CLIENT_ID_PREFIX);
+
+        InMemoryClientPort full = new InMemoryClientPort();
+        full.countOverride = UcpOAuthClientRegistrationService.MAX_DYNAMIC_CLIENTS;
+        UcpOAuthClientRegistrationService capped = new UcpOAuthClientRegistrationService(full,
+                Clock.fixed(NOW, ZoneOffset.UTC));
+        assertThatThrownBy(() -> capped.register(metadata("https://agent.example/cb"), "203.0.113.11"))
+                .isInstanceOfSatisfying(UcpOAuthException.class, ex -> {
+                    assertThat(ex.getError()).isEqualTo("temporarily_unavailable");
+                    assertThat(ex.getStatus()).isEqualTo(429);
+                });
+    }
+
     // --------------------------------------------------------------- helpers
 
     private static void assertInvalidRedirect(Map<String, Object> metadata) {
@@ -262,6 +289,12 @@ class UcpOAuthClientRegistrationServiceTest {
     private static final class InMemoryClientPort implements UcpOAuthClientPort {
         private final Map<String, OAuthClient> clients = new LinkedHashMap<>();
         private NewOAuthClient lastRegistration;
+        private long countOverride = -1;
+
+        @Override
+        public long countDynamicClients() {
+            return countOverride >= 0 ? countOverride : clients.size();
+        }
 
         @Override
         public Optional<OAuthClient> findClient(String clientId) {

@@ -45,4 +45,7 @@ public interface UcpOAuthClientPort {
 
     /** Persists a dynamically registered client and returns its stored form. */
     OAuthClient registerClient(NewOAuthClient client);
+
+    /** Number of dynamically registered clients currently stored (for admission control). */
+    long countDynamicClients();
 }

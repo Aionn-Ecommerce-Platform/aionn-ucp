@@ -10,14 +10,18 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Dynamic Client Registration (RFC 7591) for MCP / identity-linking clients.
@@ -45,6 +49,10 @@ public class UcpOAuthClientRegistrationService {
     private static final int MAX_REDIRECT_URIS = 10;
     private static final int MAX_CLIENT_NAME_LENGTH = 120;
     private static final int MAX_REDIRECT_URI_LENGTH = 1000;
+    /** Admission control for the anonymous registration endpoint. */
+    static final int MAX_REGISTRATIONS_PER_HOUR = 100;
+    static final int MAX_DYNAMIC_CLIENTS = 2000;
+    private static final int MAX_RATE_LIMIT_KEYS = 10_000;
 
     private static final Set<String> AUTH_METHODS = Set.of(
             UcpOAuthClientPort.AUTH_NONE,
@@ -56,6 +64,7 @@ public class UcpOAuthClientRegistrationService {
     private final UcpOAuthClientPort clientPort;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
+    private final Map<String, Deque<Instant>> registrationWindows = new ConcurrentHashMap<>();
 
     public UcpOAuthClientRegistrationService(UcpOAuthClientPort clientPort, Clock clock) {
         this.clientPort = clientPort;
@@ -86,9 +95,19 @@ public class UcpOAuthClientRegistrationService {
      * @throws UcpOAuthException with {@code invalid_redirect_uri} or {@code invalid_client_metadata}
      */
     public RegisteredClient register(Map<String, Object> metadata) {
+        return register(metadata, "default");
+    }
+
+    /**
+     * Validates the RFC 7591 client metadata, applies admission control and persists the new client.
+     *
+     * @param callerKey opaque caller identifier (for example the remote address) used for rate limiting
+     */
+    public RegisteredClient register(Map<String, Object> metadata, String callerKey) {
         if (metadata == null) {
             throw invalidMetadata("A JSON object describing the client is required");
         }
+        enforceRegistrationLimits(callerKey);
         List<String> redirectUris = parseRedirectUris(metadata.get("redirect_uris"));
         String authMethod = parseAuthMethod(metadata.get("token_endpoint_auth_method"));
         List<String> grantTypes = parseGrantTypes(metadata.get("grant_types"));
@@ -115,6 +134,32 @@ public class UcpOAuthClientRegistrationService {
                 allowedScopes.isEmpty() ? "all supported" : allowedScopes);
         return new RegisteredClient(clientId, rawSecret, clientName, clientId, redirectUris, grantTypes,
                 responseTypes, authMethod, scope, now);
+    }
+
+    // ------------------------------------------------------- admission control
+
+    private void enforceRegistrationLimits(String callerKey) {
+        Instant now = clock.instant();
+        if (clientPort.countDynamicClients() >= MAX_DYNAMIC_CLIENTS) {
+            throw new UcpOAuthException("temporarily_unavailable",
+                    "Dynamic client registration capacity reached; try again later", 429, false);
+        }
+        if (registrationWindows.size() > MAX_RATE_LIMIT_KEYS) {
+            registrationWindows.clear();
+        }
+        String key = callerKey == null || callerKey.isBlank() ? "unknown" : callerKey;
+        Deque<Instant> window = registrationWindows.computeIfAbsent(key, k -> new ArrayDeque<>());
+        Instant cutoff = now.minus(Duration.ofHours(1));
+        synchronized (window) {
+            while (!window.isEmpty() && !window.peekFirst().isAfter(cutoff)) {
+                window.pollFirst();
+            }
+            if (window.size() >= MAX_REGISTRATIONS_PER_HOUR) {
+                throw new UcpOAuthException("temporarily_unavailable",
+                        "Too many client registrations; try again later", 429, false);
+            }
+            window.addLast(now);
+        }
     }
 
     // ------------------------------------------------------------ validation

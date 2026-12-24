@@ -108,8 +108,10 @@ public class UcpOAuthController {
     /** RFC 7591 client registration: returns the new client_id (and a one-time secret if confidential). */
     @PostMapping(value = "/ucp/oauth2/register", consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<Map<String, Object>> register(@RequestBody(required = false) Map<String, Object> metadata) {
-        RegisteredClient c = registrationService.register(metadata);
+    public ResponseEntity<Map<String, Object>> register(@RequestBody(required = false) Map<String, Object> metadata,
+            jakarta.servlet.http.HttpServletRequest request) {
+        String caller = request != null ? request.getRemoteAddr() : null;
+        RegisteredClient c = registrationService.register(metadata, caller);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("client_id", c.clientId());
         body.put("client_id_issued_at", c.issuedAt().getEpochSecond());

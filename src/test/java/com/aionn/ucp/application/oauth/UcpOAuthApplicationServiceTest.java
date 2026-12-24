@@ -64,6 +64,11 @@ class UcpOAuthApplicationServiceTest {
             public OAuthClient registerClient(com.aionn.ucp.application.port.out.UcpOAuthClientPort.NewOAuthClient client) {
                 throw new UnsupportedOperationException("not used by this test");
             }
+
+            @Override
+            public long countDynamicClients() {
+                return 0;
+            }
         };
         UcpOAuthSettings settings = new UcpOAuthSettings(ISSUER, "https://shop.example/oauth/consent",
                 Duration.ofHours(1), Duration.ofDays(30), Duration.ofMinutes(5));

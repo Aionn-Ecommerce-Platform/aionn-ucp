@@ -79,9 +79,10 @@ class UcpAgentAuthenticationFilterTest {
 
         assertThat(response.getStatus()).isEqualTo(401);
         assertThat(response.getContentAsString()).contains("signature_missing");
-        // MCP clients start OAuth discovery from this header (RFC 9728).
+        // MCP clients start OAuth discovery from this header (RFC 9728 / RFC 9110 syntax).
         assertThat(response.getHeader("WWW-Authenticate"))
-                .contains("Bearer")
+                .startsWith("Bearer realm=\"http://localhost:8080\"")
+                .doesNotContain("Bearer,")
                 .contains("resource_metadata=\"http://localhost:8080/.well-known/oauth-protected-resource\"");
     }
 
@@ -98,7 +99,7 @@ class UcpAgentAuthenticationFilterTest {
         assertThat(response.getStatus()).isEqualTo(401);
         assertThat(response.getContentAsString()).contains("signature_invalid");
         assertThat(response.getHeader("WWW-Authenticate"))
-                .contains("error=\"invalid_token\"")
+                .startsWith("Bearer error=\"invalid_token\", realm=\"http://localhost:8080\"")
                 .contains("resource_metadata=");
     }
 

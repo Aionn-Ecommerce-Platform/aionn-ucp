@@ -106,10 +106,11 @@ check("token with bad code -> invalid_grant", s == 400 and "invalid_grant" in b,
 
 s, h, b = req("POST", "/ucp/mcp", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
               {"Content-Type": "application/json"})
+challenge = h.get("WWW-Authenticate", "")
 check("anonymous MCP call -> 401 with resource_metadata challenge for OAuth discovery",
-      s == 401 and "resource_metadata=" in h.get("WWW-Authenticate", "")
-      and "/.well-known/oauth-protected-resource" in h.get("WWW-Authenticate", ""),
-      h.get("WWW-Authenticate", "")[:200])
+      s == 401 and challenge.startswith("Bearer realm=\"") and ", resource_metadata=\"" in challenge
+      and "/.well-known/oauth-protected-resource" in challenge,
+      challenge[:200])
 
 s, h, b = req("POST", "/ucp/mcp", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
               {"Content-Type": "application/json", "Authorization": "Bearer ucpat_forged"})

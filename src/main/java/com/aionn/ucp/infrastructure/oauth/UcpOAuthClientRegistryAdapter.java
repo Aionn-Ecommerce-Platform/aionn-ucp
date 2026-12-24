@@ -78,6 +78,11 @@ public class UcpOAuthClientRegistryAdapter implements UcpOAuthClientPort {
         return toModel(saved);
     }
 
+    @Override
+    public long countDynamicClients() {
+        return repository.count();
+    }
+
     private static OAuthClient toModel(UcpOAuthClientEntity entity) {
         return new OAuthClient(
                 entity.getClientId(),
