@@ -229,23 +229,23 @@ public class UcpOAuthClientRegistrationService {
 
     private static List<String> parseGrantTypes(Object raw) {
         if (raw == null) {
-            return List.of("authorization_code");
+            return List.of("authorization_code", "refresh_token");
         }
         List<String> requested = stringList(raw, "grant_types");
         if (requested.isEmpty()) {
             throw invalidMetadata("grant_types must not be empty");
         }
-        Set<String> out = new LinkedHashSet<>();
         for (String grant : requested) {
             if (!GRANT_TYPES.contains(grant)) {
                 throw invalidMetadata("Unsupported grant type: " + grant);
             }
-            out.add(grant);
         }
-        if (!out.contains("authorization_code")) {
+        if (!requested.contains("authorization_code")) {
             throw invalidMetadata("grant_types must include authorization_code");
         }
-        return List.copyOf(out);
+        // The authorization code exchange always issues a refresh token, and the token endpoint
+        // always accepts it; report the full set this server actually registers and enforces.
+        return List.of("authorization_code", "refresh_token");
     }
 
     private static List<String> parseResponseTypes(Object raw) {

@@ -87,7 +87,7 @@ class UcpOAuthClientRegistrationServiceTest {
 
         assertThat(registered.tokenEndpointAuthMethod()).isEqualTo("client_secret_basic");
         assertThat(registered.clientSecret()).startsWith(UcpOAuthClientRegistrationService.CLIENT_SECRET_PREFIX);
-        assertThat(registered.grantTypes()).containsExactly("authorization_code");
+        assertThat(registered.grantTypes()).containsExactly("authorization_code", "refresh_token");
         assertThat(registered.responseTypes()).containsExactly("code");
         assertThat(registered.clientName()).isEqualTo("MCP client");
         assertThat(registered.scope()).isEqualTo(String.join(" ", UcpOAuthScopes.supported()));
