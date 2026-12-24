@@ -51,7 +51,7 @@ public class UcpOAuthApplicationService {
 
     private static final Pattern PKCE_VERIFIER = Pattern.compile("^[A-Za-z0-9\\-._~]{43,128}$");
     private static final Pattern PKCE_CHALLENGE = Pattern.compile("^[A-Za-z0-9\\-_]{43}$");
-    private static final int MAX_STATE_LENGTH = 500;
+    private static final int MAX_STATE_LENGTH = 4096;
 
     private final UcpOAuthClientPort clientPort;
     private final UcpOAuthStorePort storePort;

@@ -6,6 +6,7 @@ import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.AuthorizeReque
 import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.ClientCredentials;
 import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.ConsentInfo;
 import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.TokenResponse;
+import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.ValidatedAuthorization;
 import com.aionn.ucp.application.oauth.UcpOAuthClientRegistrationService;
 import com.aionn.ucp.application.oauth.UcpOAuthClientRegistrationService.RegisteredClient;
 import com.aionn.ucp.application.oauth.UcpOAuthException;
@@ -13,6 +14,7 @@ import com.aionn.ucp.application.oauth.UcpOAuthScopes;
 import com.aionn.ucp.application.oauth.UcpOAuthSettings;
 import com.aionn.ucp.application.port.out.commerce.UserRoleQueryPort;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
@@ -45,6 +47,7 @@ import java.util.Set;
  * protected-resource metadata, the authorization, consent, token (RFC 6749), revocation
  * (RFC 7009) and dynamic client registration (RFC 7591) endpoints.
  */
+@Slf4j
 @RestController
 public class UcpOAuthController {
 
@@ -136,9 +139,17 @@ public class UcpOAuthController {
     @GetMapping("/ucp/oauth2/authorize")
     public ResponseEntity<?> authorize(@RequestParam MultiValueMap<String, String> query) {
         AuthorizeRequest req = toAuthorizeRequest(query.toSingleValueMap());
+        log.info("OAuth authorize request client_id='{}' redirect_uri='{}' response_type='{}' scope='{}' "
+                        + "state_length={} pkce_method='{}' challenge_present={} resource='{}'",
+                req.clientId(), req.redirectUri(), req.responseType(), req.scope(),
+                req.state() == null ? 0 : req.state().length(), req.codeChallengeMethod(),
+                req.codeChallenge() != null, query.getFirst("resource"));
         try {
-            oauthService.validate(req);
+            ValidatedAuthorization validated = oauthService.validate(req);
+            log.info("OAuth authorize accepted client_id='{}' scopes={}", req.clientId(), validated.scopes());
         } catch (UcpOAuthException ex) {
+            log.warn("OAuth authorize rejected client_id='{}': {} - {}",
+                    req.clientId(), ex.getError(), ex.getMessage());
             if (ex.isRedirectable()) {
                 return redirect(oauthService.errorRedirect(req.redirectUri(), ex.getError(), ex.getMessage(),
                         req.state()));
@@ -201,6 +212,7 @@ public class UcpOAuthController {
 
     @ExceptionHandler(UcpOAuthException.class)
     public ResponseEntity<Map<String, String>> handle(UcpOAuthException ex) {
+        log.warn("OAuth endpoint error: {} - {}", ex.getError(), ex.getMessage());
         return oauthError(ex);
     }
 
