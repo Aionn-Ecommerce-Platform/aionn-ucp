@@ -116,10 +116,46 @@ sequenceDiagram
 
 ### Flow 2: Identity Linking
 
+UCP identity linking has two paths that share the same `ucp_identity_links` records.
+
+#### 2a. OAuth 2.0 identity linking (adapter-hosted authorization server)
+
+- **Discovery**:
+  - `GET /.well-known/oauth-authorization-server` (and OIDC discovery alias `/.well-known/openid-configuration`): `issuer`, `authorization_endpoint`, `token_endpoint`, `revocation_endpoint`, `registration_endpoint`, `scopes_supported`, `code_challenge_methods_supported: ["S256"]`, `authorization_response_iss_parameter_supported: true`, and supported client authentication methods (`client_secret_basic`, `client_secret_post`, `none`).
+  - `GET /.well-known/oauth-protected-resource` (and path-specific `/.well-known/oauth-protected-resource/**`): `resource` set to `<issuer>/ucp/mcp`, `authorization_servers: [issuer]`, the supported scopes and `bearer_methods_supported: ["header"]`.
+- **Supported scopes**:
+  - `dev.ucp.shopping.cart:manage` → cart read/write (`CART_READ`, `CART_WRITE`)
+  - `dev.ucp.shopping.checkout:manage` → checkout read/write/complete and account read (`CHECKOUT_READ`, `CHECKOUT_WRITE`, `CHECKOUT_COMPLETE`, `ACCOUNT_READ`)
+  - `dev.ucp.shopping.order:read` → order read (`ORDER_READ`)
+- **Dynamic Client Registration (RFC 7591)** — `POST /ucp/oauth2/register`:
+  - Accepts public (`token_endpoint_auth_method: "none"`) and confidential (`client_secret_basic` / `client_secret_post`) clients. Redirect URIs must be HTTPS (HTTP is accepted only for loopback native clients), without fragments or userinfo, up to 10 URIs.
+  - Optional `scope` restricts the client to those scopes; omitted means all supported scopes. Returns `client_id` and a one-time `client_secret` for confidential clients (only its SHA-256 hash is stored).
+  - Admission control: 100 registrations per hour per caller and at most 2000 dynamically registered clients.
+- **Authorization** — `GET /ucp/oauth2/authorize`:
+  - Validates `client_id`, exact `redirect_uri`, `response_type=code`, PKCE (`code_challenge` with `code_challenge_method=S256`) and the requested scopes. When `scope` is omitted (for example Gemini custom apps), it defaults to every supported scope the client is allowed.
+  - A valid request redirects the browser to the storefront consent page (`<storefront>/oauth/consent`) with the original parameters; errors about the client or redirect URI are never redirected, while other errors redirect back with `error`, `error_description`, `state` and `iss` (RFC 9207).
+- **Consent** — storefront `/oauth/consent` + adapter `GET/POST /ucp/oauth2/consent`:
+  - `GET /ucp/oauth2/consent` returns the client name and requested scope descriptions for the consent screen.
+  - `POST /ucp/oauth2/consent` requires a signed-in `BUYER`, records `approve`/`deny`, and returns the redirect target: `code` + `state` + `iss` on approval, `error=access_denied` on denial.
+- **Code exchange / refresh / revocation**:
+  - `POST /ucp/oauth2/token` (`grant_type=authorization_code`): redeems the single-use code with `code_verifier`, creates/reactivates the identity link and issues an opaque access token (`ucpat_...`, default 1 hour) and refresh token (`ucprt_...`, default 30 days). `grant_type=refresh_token` issues a new access token within the original grant without rotating the refresh token.
+  - `POST /ucp/oauth2/revoke` (RFC 7009): revokes a token; revoking a live refresh token also revokes the identity link and all tokens issued under it. Replaying an already revoked/expired refresh token is acknowledged without touching a replacement grant.
+- **Link lifecycle and ownership**:
+  - A successful code exchange upserts the link with `platformSubject = oauth_<clientId>_<customerId>` and metadata `link_type=oauth`, `client_id`, `client_name`.
+  - Re-authorizing the same client or re-saving the link through the REST API revokes tokens from the previous grant. Access tokens are valid only while their parent refresh token and identity link remain active.
+  - A client cannot take over a subject bound to a different customer. Revoking the link from the customer account invalidates every token immediately.
+- **Protected-resource use**:
+  - Send `Authorization: Bearer ucpat_...` to `/ucp/v1/**` or `/ucp/mcp`. Invalid/expired/revoked tokens receive `401 identity_required` with `WWW-Authenticate: Bearer realm="<issuer>", error="invalid_token", resource_metadata="..."`.
+  - OAuth tokens are limited to the link's scopes; out-of-scope REST calls return `403 insufficient_scope` and out-of-scope MCP tools return HTTP `403` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."`.
+- **Implementation**: [`UcpOAuthController`](../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpOAuthController.java), [`UcpOAuthApplicationService`](../src/main/java/com/aionn/ucp/application/oauth/UcpOAuthApplicationService.java), [`UcpOAuthClientRegistrationService`](../src/main/java/com/aionn/ucp/application/oauth/UcpOAuthClientRegistrationService.java), [`UcpOAuthBearerFilter`](../src/main/java/com/aionn/ucp/adapter/rest/filter/UcpOAuthBearerFilter.java); persistence via `JpaUcpOAuthStoreAdapter`, `UcpOAuthClientRegistryAdapter` and Flyway `V902`/`V903`.
+
+#### 2b. Direct REST linking (platform credentials)
+
 - **Endpoints**:
   - `POST /ucp/v1/identity/links`: Establish connection between an external platform subject and internal Aionn customer.
   - `GET /ucp/v1/identity/links/{platformId}/{platformSubject}`: Query link status.
   - `DELETE /ucp/v1/identity/links/{platformId}/{platformSubject}`: Revoke link.
+  - `GET /ucp/v1/identity/links`: List the signed-in customer's links.
 - **Controller**: [`UcpIdentityController`](../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpIdentityController.java)
 - **Port**: `UcpIdentityLinkPort` (durable `JpaUcpIdentityLinkAdapter` is primary; the in-memory adapter remains for tests)
 - **Security**: IDOR protection ensures callers can only manipulate links authorized for their authenticated subject context.
@@ -169,11 +205,11 @@ sequenceDiagram
 
 ### Flow 5b: MCP Binding (`POST /ucp/mcp`)
 
-- **Endpoint**: `POST /ucp/mcp` (Streamable HTTP, JSON-RPC 2.0, stateless; `GET` returns 405 because server-initiated SSE streams are not offered). Protected by the same `X-UCP-Api-Key`/buyer/platform credential filters as the REST endpoints; `UcpScopePolicy` enforces scopes per MCP tool call.
+- **Endpoint**: `POST /ucp/mcp` (Streamable HTTP, JSON-RPC 2.0, stateless; `GET` returns 405 because server-initiated SSE streams are not offered). Protected by OAuth bearer access tokens (`Authorization: Bearer ucpat_...`) or the same `X-UCP-Api-Key`/buyer/platform credential filters as the REST endpoints; unauthenticated calls receive `401` with a `WWW-Authenticate: Bearer ... resource_metadata="..."` challenge for OAuth discovery. `UcpScopePolicy` enforces scopes per MCP tool call.
 - **Controller**: [`UcpMcpController`](../src/main/java/com/aionn/ucp/adapter/rest/controller/UcpMcpController.java) implements `initialize` (echoes the client protocol version and includes server instructions for payment handlers/defaults), `notifications/initialized` (202), `ping`, `tools/list`, and `tools/call`.
 - **Tools**: `search_catalog`, `lookup_catalog`, `get_product`, `create_cart`, `get_cart`, `update_cart`, `cancel_cart`, `create_checkout`, `get_checkout`, `update_checkout`, `complete_checkout`, `cancel_checkout`, `get_order`, `list_payment_methods`, `list_my_vouchers`. Tools delegate to the same application services as the REST controllers (schema validation, payment redaction, idempotent checkout completion, and failure paths remain in the application layer).
-- **Scope mapping**: catalog tools are public; cart writes require `ucp.cart.write`/`WRITE_CART`; checkout writes require `ucp.checkout.write`/`WRITE_CART`; checkout reads require `ucp.checkout.read`/`READ_CART`; `complete_checkout` requires `ucp.checkout.complete`/`PLACE_ORDERS` and a `BUYER` owner; `get_order` requires `ucp.order.read`/`READ_ORDERS`. Agent credentials are checked per tool; buyer JWT/platform credentials bypass agent scope checks as on REST.
-- **Errors**: UCP protocol failures (`UcpProtocolException`) are returned as MCP tool results with `isError: true` and the UCP error code/message/path; malformed JSON-RPC returns standard JSON-RPC errors (`-32700`, `-32600`, `-32601`, `-32602`).
+- **Scope mapping**: catalog tools are public; cart tools require `ucp.cart.write`/`WRITE_CART` (or read permission for reads); checkout reads require `ucp.checkout.read`/`READ_CART`; checkout writes require `ucp.checkout.write`/`WRITE_CART`; `complete_checkout` requires `ucp.checkout.complete`/`PLACE_ORDERS` and a `BUYER` owner; `list_payment_methods` requires `READ_PROFILE`/account read; `get_order` requires `ucp.order.read`/`READ_ORDERS`. Agent credentials and OAuth access tokens are checked per tool; buyer JWTs/platform credentials bypass agent scope checks as on REST. An OAuth token outside its granted scope receives HTTP `403` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="<required OAuth scope>", resource_metadata="..."`.
+- **Errors**: UCP protocol failures (`UcpProtocolException`) are returned as MCP tool results with `isError: true` and the UCP error code/message/path; malformed JSON-RPC returns standard JSON-RPC errors (`-32700`, `-32600`, `-32601`, `-32602`). OAuth insufficient-scope denials are the exception: they are returned as HTTP `403` responses with the challenge header above.
 
 ### Flow 6: Order Snapshots & Webhook Push
 
@@ -224,20 +260,22 @@ Internal system exceptions are never exposed to external clients. All errors are
 ### Authentication, Scopes & Identity Resolution
 
 Every protected UCP request (everything except discovery and `catalog.*`) is processed by
-`UcpBuyerAuthenticationFilter` and [`UcpAgentAuthenticationFilter`](../src/main/java/com/aionn/ucp/adapter/rest/filter/UcpAgentAuthenticationFilter.java):
+[`UcpOAuthBearerFilter`](../src/main/java/com/aionn/ucp/adapter/rest/filter/UcpOAuthBearerFilter.java),
+[`UcpBuyerAuthenticationFilter`](../src/main/java/com/aionn/ucp/adapter/rest/filter/UcpBuyerAuthenticationFilter.java) and [`UcpAgentAuthenticationFilter`](../src/main/java/com/aionn/ucp/adapter/rest/filter/UcpAgentAuthenticationFilter.java):
 
-1. **Buyer JWT** (`Authorization: Bearer ...`): `UcpBuyerAuthenticationFilter` validates it through ordering-service's `/internal/ucp/auth/me` (with `X-Internal-Token` and the bearer token); the principal is the Aionn customer. Buyer requests do not run through `UcpScopePolicy`; placing an order still checks that the buyer is not an admin/staff role.
-2. **Agent API key** (`X-UCP-Api-Key`): resolved through the `AgentCredentialPort` against `agent_identities` (SHA-256 key hash, `ACTIVE` status, expiry). The agent authenticates **as its owner** and must satisfy `UcpScopePolicy`. Placing an order is buyer-only, so admin/staff owners are rejected.
-3. **Provisioned platform key** (`UCP_PLATFORM_API_KEYS`): authenticates the platform itself and does not evaluate `UcpScopePolicy`. Without `X-UCP-Subject` the request keeps the isolated `ucp:platform:<id>` guest principal; with a subject the platform must own an `ACTIVE`, unexpired identity link, otherwise the request fails closed with `identity_link_required` / `identity_link_inactive`.
+1. **OAuth access token** (`Authorization: Bearer ucpat_...`): `UcpOAuthBearerFilter` validates the hashed token, its parent refresh token, its identity link and the client, then authenticates the request as the linked customer with permissions mapped from the token's OAuth scopes. Missing credentials on `/ucp/**` get a `401` with the `resource_metadata` challenge; invalid/revoked tokens get `401 identity_required`.
+2. **Buyer JWT** (`Authorization: Bearer ...`): `UcpBuyerAuthenticationFilter` verifies it locally with HMAC using `UCP_BUYER_JWT_SECRET` / `UCP_BUYER_JWT_ISSUER` when configured (the same secret/issuer as the identity service and gateway), falling back to ordering-service's `/internal/ucp/auth/me`; the principal is the Aionn customer. Buyer requests do not run through `UcpScopePolicy`; placing an order still checks that the buyer is not an admin/staff role.
+3. **Agent API key** (`X-UCP-Api-Key`): resolved through the `AgentCredentialPort` against `agent_identities` (SHA-256 key hash, `ACTIVE` status, expiry). The agent authenticates **as its owner** and must satisfy `UcpScopePolicy`. Placing an order is buyer-only, so admin/staff owners are rejected.
+4. **Provisioned platform key** (`UCP_PLATFORM_API_KEYS`): authenticates the platform itself and does not evaluate `UcpScopePolicy`. Without `X-UCP-Subject` the request keeps the isolated `ucp:platform:<id>` guest principal; with a subject the platform must own an `ACTIVE`, unexpired identity link, otherwise the request fails closed with `identity_link_required` / `identity_link_inactive`.
 
 The `UCP-Agent` profile header is kept for observability/correlation only. Credentials are
 provisioned by the business, so a self-asserted platform profile is never treated as identity;
 the effective platform comes from the API key, and the buyer comes from the JWT/agent owner or a
 durable identity link.
 
-**Agent API key scopes** are enforced per capability by [`UcpScopePolicy`](../src/main/java/com/aionn/ucp/application/policy/UcpScopePolicy.java).
-The agent identity store is the source of truth; UCP-specific scopes are preferred, and the legacy
-permission names remain accepted for compatibility. The table below applies to agent API keys only;
+**Agent API key scopes and OAuth scopes** are enforced per capability by [`UcpScopePolicy`](../src/main/java/com/aionn/ucp/application/policy/UcpScopePolicy.java).
+OAuth scopes from `UcpOAuthScopes` map onto the same internal permissions (`cart:manage` → cart read/write, `checkout:manage` → checkout read/write/complete + account read, `order:read` → order read); MCP tool denials for OAuth tokens are returned as HTTP `403` with an OAuth challenge. The agent identity store is the source of truth for agent keys; UCP-specific scopes are preferred, and the legacy
+permission names remain accepted for compatibility. The table below applies to agent API keys (and the equivalent OAuth permissions);
 platform keys bypass it and buyer JWTs use ownership/role checks.
 
 | Operation | Agent UCP scope | Legacy permission |
