@@ -85,28 +85,30 @@ aionn-ucp/
     adapter/rest/
       advice/, config/           Error handling and Spring Security filter chain
       controller/                Discovery, cart, catalog, checkout, order,
-                                 identity, MCP and internal event endpoints
+                                 identity, OAuth, MCP and internal event endpoints
       dto/                       UCP request/response models
-      filter/                    Header, buyer/agent auth, internal-token and
-                                 metrics-token filters
+      filter/                    Header, OAuth bearer, buyer/agent auth,
+                                 internal-token and metrics-token filters
       support/                   Caller/identity resolution
     application/
-      account/, cart/, catalog/, checkout/, identity/, order/
+      account/, cart/, catalog/, checkout/, identity/, oauth/, order/
       policy/                    Protocol and scope policies
-      port/out/                  Commerce, persistence, schema, signing,
-                                 webhook and metrics abstractions
+      port/out/                  Commerce, persistence, OAuth client/store,
+                                 schema, signing, webhook and metrics abstractions
       dto/event/                 Internal UCP order event payload
     domain/
       model/                     Checkout session
       exception/                 UCP protocol exceptions
       util/                      Currency conversion
     infrastructure/
-      config/                    UCP, commerce transport, internal-token and
-                                 metrics properties
+      config/                    UCP, commerce transport, OAuth, buyer-token,
+                                 internal-token and metrics properties
       integration/aionn/         Commerce transport (REST + typed gRPC clients
                                  and adapters, trace-context interceptor)
       observability/             Micrometer metrics adapter
-      persistence/               JPA sessions and identity links
+      oauth/                     OAuth client registry (configured + dynamic)
+      persistence/               JPA sessions, identity links, OAuth clients,
+                                 authorization codes and tokens
       policy/                    Spring-backed protocol policy
       scheduling/                Expired checkout-session cleanup
       schema/                    Pinned profile and JSON Schema validators
@@ -115,7 +117,7 @@ aionn-ucp/
       webhook/                   Durable webhook delivery and scheduler
   src/main/resources/
     ucp/2026-08-25/              Pinned runtime schemas and profile assets
-    db/                          Flyway schema migration
+    db/                          Flyway schema migrations (V1.0, V901, V902, V903)
 ```
 
 The Aionn microservices (`aionn-ordering-service`, `aionn-catalog-service`,
@@ -156,6 +158,7 @@ flowchart TB
     end
 
     Platform -->|ALB → Traefik → gateway| Discovery
+    Platform -->|OAuth 2.0 authorize / token / DCR| Security
     Platform --> Security
     Platform <-->|Handler-specific instrument acquisition| Credential
 
@@ -189,9 +192,9 @@ sequenceDiagram
 
     P->>U: GET /.well-known/ucp
     U-->>P: Services, capabilities, handlers, signing keys
-    P->>U: UCP request + credential (Bearer JWT / API key) + UCP-Agent
+    P->>U: UCP request + credential (OAuth bearer / Bearer JWT / API key) + UCP-Agent
     U->>U: UcpHeaderFilter: request ID, HTTPS, JSON content type
-    U->>U: UcpBuyerAuthenticationFilter / UcpAgentAuthenticationFilter
+    U->>U: UcpOAuthBearerFilter / UcpBuyerAuthenticationFilter / UcpAgentAuthenticationFilter
     U->>U: Check capability scope and reject insufficient scopes
     U->>U: UcpCallerResolver maps credential/identity link to customer
     U->>U: Enforce @IdempotentRequest on state-changing operations
@@ -226,10 +229,12 @@ The UCP HTTP interface is server-to-server. Browser CORS is not part of this
 transport contract. Discovery is implemented by `DiscoveryController` at
 `GET /.well-known/ucp`, explicitly permitted by `UcpSecurityConfig`, and the
 generated business profile is validated at startup through
-`BusinessProfileValidationPort`. Protected `/ucp/**` calls are authenticated by
-the buyer/agent filters and authorized by capability scopes; `UcpHeaderFilter`
-adds request correlation, HTTPS/content-type enforcement, and metrics
-instrumentation.
+`BusinessProfileValidationPort`. The OAuth 2.0 authorization server endpoints
+(`/ucp/oauth2/**`) and the RFC 8414 / RFC 9728 discovery documents are public and
+validated by the OAuth controller/service themselves. Protected `/ucp/**` calls are
+authenticated by the OAuth bearer, buyer and agent filters and authorized by capability
+scopes; `UcpHeaderFilter` adds request correlation, HTTPS/content-type enforcement, and
+metrics instrumentation.
 
 ## 5. Checkout-to-order flow
 
@@ -362,7 +367,8 @@ pricing, and stock semantics.
 | Voucher and discount rules | `aionn-promotion-service` | Expose negotiated discount extension (via ordering-service) |
 | Shipment and rate truth | `aionn-shipping-service` | Expose fulfillment choices and lifecycle (via ordering-service) |
 | Payment and refund truth | `aionn-payment-service` | Validate saved-card / VNPay instruments and forward them via ordering-service's internal UCP API (`/internal/ucp/payments/**`); payment-service owns Stripe PaymentIntent confirmation, VNPay return/IPN, and refunds |
-| User, address and OAuth consent | `aionn-identity-service` | Implement identity-linking protocol boundary |
+| User and address | `aionn-identity-service` | Verify storefront buyer JWTs locally (HMAC secret/issuer) or fall back to `/internal/ucp/auth/me` |
+| OAuth authorization server, consent data and identity links | `aionn-ucp` (storefront renders `/oauth/consent`) | Own OAuth endpoints, DCR, scopes/tokens, identity-link lifecycle and linked-app management |
 | Customer communications | `aionn-notification-service` | Trigger through internal events |
 | Negotiated capabilities | `aionn-ucp` | Own negotiation result and protocol context |
 | UCP checkout representation | `aionn-ucp` | Own protocol session and immutable snapshots |
@@ -376,15 +382,22 @@ owned by `aionn-ordering-service`.
 
 The UCP adapter owns its own logical PostgreSQL database `aionn_ucp` (role
 `aionn_ucp_app`; in staging it is one database on the shared RDS instance,
-locally it is the separate `postgres-ucp` container). Flyway
-`V1.0__init_ucp_schema.sql` creates:
+locally it is the separate `postgres-ucp` container). Flyway migrations
+`V1.0__init_ucp_schema.sql`, `V901.0__checkout_voucher_codes.sql`,
+`V902.0__ucp_oauth.sql` and `V903.0__ucp_oauth_clients.sql` create:
 
 ```text
 ucp_checkout_sessions
 ucp_identity_links
 ucp_webhook_deliveries
+ucp_oauth_authorization_codes
+ucp_oauth_tokens
+ucp_oauth_clients
 shedlock
 ```
+
+OAuth authorization codes, access/refresh tokens and client secrets are stored only as
+SHA-256 hashes; access tokens are bound to their parent refresh token and identity link.
 
 Persist only state required for correctness, auditing, retries, or protocol
 reconstruction. Product, stock, payment, and order state remains in its owning
@@ -406,11 +419,12 @@ and mismatch handling are enforced by the shared idempotency infrastructure.
 The checkout ID itself is also passed to `OrderPlacementPort.placeHeadless` as
 the stable order-placement idempotency key.
 
-HTTP signatures authenticate the caller and protect message integrity;
-idempotency provides safe retry and replay protection. The idempotency key must
-be among the signed components when signatures are used. Webhooks must be
-signed. Other request authentication mechanisms such as OAuth, API keys, or
-mTLS may be used where the negotiated integration requires them.
+Callers authenticate with OAuth 2.0 access tokens (`Authorization: Bearer ucpat_...`,
+linked-customer scopes), storefront buyer JWTs, agent API keys (`X-UCP-Api-Key`) or
+provisioned platform keys; HTTP signatures can additionally protect message integrity,
+and idempotency provides safe retry and replay protection. The idempotency key must be
+among the signed components when signatures are used. Webhooks must be signed.
+Revoking an OAuth link or a live refresh token invalidates every token issued under it.
 
 Order lifecycle events originate in ordering-service's transactional outbox;
 `UcpOrderEventForwarder` posts them to UCP `POST /internal/ucp/events` with
