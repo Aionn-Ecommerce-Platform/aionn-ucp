@@ -83,7 +83,8 @@ s, tok, _ = call("POST", "/ucp/oauth2/token", {"grant_type": "authorization_code
                                                 "client_id": "demo-ai-assistant"}, form=True)
 access = (tok or {}).get("access_token", "") if isinstance(tok, dict) else ""
 check("code exchange -> access + refresh token", s == 200 and access.startswith("ucpat_")
-      and tok.get("refresh_token", "").startswith("ucprt_"), tok)
+      and tok.get("refresh_token", "").startswith("ucprt_"),
+      {k: tok.get(k) for k in ("token_type", "expires_in", "scope")} if isinstance(tok, dict) else tok)
 
 s, tok2, _ = call("POST", "/ucp/oauth2/token", {"grant_type": "authorization_code", "code": q.get("code", ""),
                                                  "redirect_uri": redirect, "code_verifier": verifier,
@@ -96,9 +97,12 @@ is_error = isinstance(b, dict) and (b.get("error") or (b.get("result") or {}).ge
 check("MCP list_payment_methods as linked customer", s == 200 and not is_error, json.dumps(b)[:200])
 
 rpc_cart = dict(rpc, params={"name": "create_cart", "arguments": {}})
-s, b, _ = call("POST", "/ucp/mcp", rpc_cart, {"Authorization": "Bearer " + access})
-check("MCP create_cart outside granted scopes -> insufficient_scope", "insufficient_scope" in json.dumps(b),
-      json.dumps(b)[:160])
+s, b, h = call("POST", "/ucp/mcp", rpc_cart, {"Authorization": "Bearer " + access})
+challenge = h.get("WWW-Authenticate", "")
+check("MCP create_cart outside granted scopes -> 403 challenge with required scope",
+      s == 403 and "insufficient_scope" in challenge
+      and 'scope="dev.ucp.shopping.cart:manage"' in challenge and "resource_metadata=" in challenge,
+      f"{s} {challenge}")
 
 s, b, h = call("GET", "/ucp/v1/identity/links", headers={"Authorization": "Bearer " + access})
 check("token cannot manage links (403 insufficient_scope)", s == 403, h.get("WWW-Authenticate", ""))

@@ -305,8 +305,12 @@ public class UcpOAuthApplicationService {
         }
         TokenRecord record = found.get();
         Instant now = clock.instant();
+        boolean currentGrant = record.isActive(now);
         storePort.revokeToken(record.tokenHash(), now);
-        if (UcpOAuthStorePort.TYPE_REFRESH.equals(record.tokenType())) {
+        // Only a live refresh token may end its grant. Retries with an already revoked or
+        // expired credential (for example after the customer re-linked) are acknowledged
+        // without touching the replacement grant.
+        if (currentGrant && UcpOAuthStorePort.TYPE_REFRESH.equals(record.tokenType())) {
             identityLinkPort.findByLinkId(record.linkId()).ifPresent(link -> {
                 identityLinkPort.revokeLink(link.platformId(), link.platformSubject());
                 storePort.revokeByLink(link.linkId(), now);
@@ -327,6 +331,7 @@ public class UcpOAuthApplicationService {
         return storePort.findToken(sha256(rawToken))
                 .filter(t -> UcpOAuthStorePort.TYPE_ACCESS.equals(t.tokenType()))
                 .filter(t -> t.isActive(now))
+                .filter(t -> parentRefreshIsActive(t, now))
                 .flatMap(t -> clientPort.findClient(t.clientId())
                         .filter(client -> linkIsActive(t.linkId(), now))
                         .map(client -> new AccessGrant(t.customerId(), client.clientId(), client.platformId(),
@@ -362,10 +367,19 @@ public class UcpOAuthApplicationService {
     private UcpIdentityLinkResponse activateLink(OAuthClient client, String customerId, List<String> scopes) {
         String subject = "oauth_" + client.clientId() + "_" + customerId;
         Instant now = clock.instant();
-        identityLinkPort.findByPlatformAndSubject(client.platformId(), subject)
-                .filter(existing -> !"ACTIVE".equalsIgnoreCase(existing.status()))
-                // A re-link starts a new grant: tokens from the previous, revoked grant stay dead.
-                .ifPresent(existing -> storePort.revokeByLink(existing.linkId(), now));
+        Optional<UcpIdentityLinkResponse> existing =
+                identityLinkPort.findByPlatformAndSubject(client.platformId(), subject);
+        if (existing.isPresent()) {
+            if (!existing.get().customerId().equals(customerId)) {
+                // Same ownership rule as the legacy linking service: a platform subject bound
+                // to one customer must never be reassigned to another through OAuth.
+                throw UcpOAuthException.badRequest("invalid_grant",
+                        "This identity is already linked to another customer account");
+            }
+            // Every new authorization starts a new grant: tokens from the previous grant
+            // (including refresh tokens) are retired even when the link was still active.
+            storePort.revokeByLink(existing.get().linkId(), now);
+        }
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("link_type", LINK_TYPE_OAUTH);
         metadata.put("client_id", client.clientId());
@@ -378,6 +392,21 @@ public class UcpOAuthApplicationService {
         return identityLinkPort.findByLinkId(linkId)
                 .filter(link -> "ACTIVE".equalsIgnoreCase(link.status()))
                 .filter(link -> link.expiresAt() == null || link.expiresAt().isAfter(now))
+                .isPresent();
+    }
+
+    /**
+     * Access tokens are children of the refresh token they were issued from. Checking the
+     * parent's state on every request means a token inserted by an in-flight refresh after
+     * the grant was revoked (or re-linked) can never become usable again.
+     */
+    private boolean parentRefreshIsActive(TokenRecord accessToken, Instant now) {
+        if (accessToken.refreshHash() == null) {
+            return true;
+        }
+        return storePort.findToken(accessToken.refreshHash())
+                .filter(parent -> UcpOAuthStorePort.TYPE_REFRESH.equals(parent.tokenType()))
+                .filter(parent -> parent.isActive(now))
                 .isPresent();
     }
 

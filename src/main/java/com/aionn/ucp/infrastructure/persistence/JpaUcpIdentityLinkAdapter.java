@@ -64,9 +64,15 @@ public class JpaUcpIdentityLinkAdapter implements UcpIdentityLinkPort {
     }
 
     private UcpIdentityLinkResponse doUpsert(UcpIdentityLinkRequest request) {
+        Instant now = clock.instant();
         UcpIdentityLinkEntity entity = repository
                 .findByPlatformIdAndPlatformSubject(request.platformId(), request.platformSubject())
                 .map(existing -> {
+                    // Re-saving an OAuth link (for example through the direct REST linking
+                    // endpoint) is a new grant: retire every token issued under the old one.
+                    if (oauthTokenRepository != null && isOAuthLink(existing)) {
+                        oauthTokenRepository.revokeByLink(existing.getLinkId(), now);
+                    }
                     // Re-save keeps the stable linkId and linkedAt; status/metadata/scopes refresh.
                     existing.setCustomerId(request.customerId());
                     existing.setStatus("ACTIVE");
@@ -142,6 +148,10 @@ public class JpaUcpIdentityLinkAdapter implements UcpIdentityLinkPort {
                     .ifPresent(link -> oauthTokenRepository.revokeByLink(link.getLinkId(), now));
         }
         return revoked;
+    }
+
+    private static boolean isOAuthLink(UcpIdentityLinkEntity entity) {
+        return entity.getMetadata() != null && "oauth".equals(entity.getMetadata().get("link_type"));
     }
 
     private UcpIdentityLinkResponse toResponse(UcpIdentityLinkEntity e) {

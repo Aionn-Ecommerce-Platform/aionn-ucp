@@ -42,9 +42,9 @@ public class UcpBuyerAuthenticationFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI();
-        return !path.startsWith("/ucp/")
-                && !"/.well-known/ucp".equals(path);
+        String path = UcpOAuthBearerFilter.pathWithinApplication(request);
+        return path == null || (!path.startsWith("/ucp/")
+                && !"/.well-known/ucp".equals(path));
     }
 
     @Override

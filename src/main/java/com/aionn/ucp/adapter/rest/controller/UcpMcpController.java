@@ -4,18 +4,24 @@ import com.aionn.ucp.adapter.rest.dto.cart.request.UcpCartRequest;
 import com.aionn.ucp.adapter.rest.dto.catalog.request.UcpCatalogLookupRequest;
 import com.aionn.ucp.adapter.rest.dto.catalog.request.UcpCatalogSearchRequest;
 import com.aionn.ucp.adapter.rest.dto.catalog.request.UcpProductDetailRequest;
+import com.aionn.ucp.adapter.rest.dto.UcpMessage;
 import com.aionn.ucp.adapter.rest.dto.checkout.request.UcpCheckoutRequest;
+import com.aionn.ucp.adapter.rest.dto.response.UcpErrorResponse;
 import com.aionn.ucp.adapter.rest.filter.UcpAgentAuthenticationFilter;
+import com.aionn.ucp.adapter.rest.filter.UcpOAuthBearerFilter;
 import com.aionn.ucp.adapter.rest.support.UcpCallerResolver;
 import com.aionn.ucp.application.UcpProtocolConstants;
 import com.aionn.ucp.application.account.UcpAccountApplicationService;
 import com.aionn.ucp.application.cart.UcpCartApplicationService;
 import com.aionn.ucp.application.catalog.UcpCatalogApplicationService;
 import com.aionn.ucp.application.checkout.UcpCheckoutApplicationService;
+import com.aionn.ucp.application.oauth.UcpOAuthScopes;
+import com.aionn.ucp.application.oauth.UcpOAuthSettings;
 import com.aionn.ucp.application.order.UcpOrderApplicationService;
 import com.aionn.ucp.application.policy.UcpScopePolicy;
 import com.aionn.ucp.application.port.out.commerce.UserRoleQueryPort;
 import com.aionn.ucp.domain.exception.UcpProtocolException;
+import com.aionn.ucp.infrastructure.config.UcpProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.NullNode;
 import jakarta.servlet.http.HttpServletRequest;
@@ -33,11 +39,14 @@ import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -112,6 +121,8 @@ public class UcpMcpController {
     private final ObjectMapper objectMapper;
     private final RedisIdempotencyStore idempotencyStore;
     private final IdempotencyProperties idempotencyProperties;
+    private final UcpOAuthSettings oauthSettings;
+    private final UcpProperties ucpProperties;
 
     private static final String IDEMPOTENCY_HEADER = "Idempotency-Key";
     private static final Set<String> MUTATING_TOOL_NAMES = Set.of(
@@ -207,6 +218,8 @@ public class UcpMcpController {
                 default -> throw new JsonRpcException(-32601, "Method not found: " + method);
             };
             return resultNode(id, result);
+        } catch (OAuthScopeException ex) {
+            throw ex;
         } catch (JsonRpcException ex) {
             return errorNode(id, ex.code, ex.getMessage());
         } catch (RuntimeException ex) {
@@ -252,6 +265,9 @@ public class UcpMcpController {
             }
             Object result = executeTool(toolName, arguments, userId);
             return successResult(result);
+        } catch (OAuthScopeException ex) {
+            // OAuth callers get an RFC 6750 / RFC 9728 challenge instead of a 200 tool error.
+            throw ex;
         } catch (McpToolException ex) {
             return toolError(ex.code, ex.getMessage(), null);
         } catch (UcpProtocolException ex) {
@@ -283,10 +299,62 @@ public class UcpMcpController {
             }
             Set<String> required = UcpScopePolicy.requiredScopesForMcpTool(toolName);
             if (!UcpScopePolicy.allows(granted, required)) {
+                if (isOAuthCaller()) {
+                    throw new OAuthScopeException(required);
+                }
                 throw new McpToolException("insufficient_scope",
                         "Agent credential is missing a required scope: " + String.join(" ", required));
             }
         }
+    }
+
+    private static boolean isOAuthCaller() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        return authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(a -> UcpOAuthBearerFilter.ROLE_UCP_OAUTH.equals(a.getAuthority()));
+    }
+
+    /** A linked-platform OAuth token called a tool outside its granted scopes. */
+    public static final class OAuthScopeException extends RuntimeException {
+        private final transient Set<String> requiredPermissions;
+
+        public OAuthScopeException(Set<String> requiredPermissions) {
+            super("insufficient_scope");
+            this.requiredPermissions = Set.copyOf(requiredPermissions);
+        }
+
+        public Set<String> requiredPermissions() {
+            return requiredPermissions;
+        }
+    }
+
+    /** RFC 6750 / RFC 9728 challenge telling the OAuth client which scope to request. */
+    @ExceptionHandler(OAuthScopeException.class)
+    public ResponseEntity<Object> handleOAuthScope(OAuthScopeException ex) {
+        String requiredScopes = String.join(" ", UcpOAuthScopes.scopesGranting(ex.requiredPermissions()));
+        String issuer = oauthSettings != null ? oauthSettings.issuer() : "";
+        StringBuilder challenge = new StringBuilder("Bearer");
+        if (!issuer.isBlank()) {
+            challenge.append(" realm=\"").append(issuer).append('"');
+        }
+        challenge.append(", error=\"insufficient_scope\"");
+        if (!requiredScopes.isBlank()) {
+            challenge.append(", scope=\"").append(requiredScopes).append('"');
+        }
+        if (oauthSettings != null) {
+            challenge.append(", resource_metadata=\"")
+                    .append(oauthSettings.protectedResourceMetadataUrl()).append('"');
+        }
+        String version = ucpProperties != null ? ucpProperties.version() : UcpProtocolConstants.VERSION;
+        UcpErrorResponse body = UcpErrorResponse.of(version, "insufficient_scope",
+                requiredScopes.isBlank()
+                        ? "The access token is missing a required scope"
+                        : "The access token requires scopes: " + requiredScopes,
+                UcpMessage.SEVERITY_REQUIRES_BUYER_REVIEW);
+        return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .header(HttpHeaders.WWW_AUTHENTICATE, challenge.toString())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body);
     }
 
     private Object executeTool(String toolName, Map<String, Object> arguments, String userId) {

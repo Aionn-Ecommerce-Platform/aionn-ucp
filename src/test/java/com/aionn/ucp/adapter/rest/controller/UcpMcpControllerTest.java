@@ -9,14 +9,18 @@ import com.aionn.ucp.adapter.rest.dto.cart.UcpResponseMetadata;
 import com.aionn.ucp.adapter.rest.dto.cart.response.UcpCartResponse;
 import com.aionn.ucp.adapter.rest.dto.catalog.response.UcpCatalogSearchResponse;
 import com.aionn.ucp.adapter.rest.filter.UcpAgentAuthenticationFilter;
+import com.aionn.ucp.adapter.rest.filter.UcpOAuthBearerFilter;
 import com.aionn.ucp.adapter.rest.support.UcpCallerResolver;
 import com.aionn.ucp.application.account.UcpAccountApplicationService;
 import com.aionn.ucp.application.cart.UcpCartApplicationService;
 import com.aionn.ucp.application.catalog.UcpCatalogApplicationService;
 import com.aionn.ucp.application.checkout.UcpCheckoutApplicationService;
+import com.aionn.ucp.application.oauth.UcpOAuthSettings;
 import com.aionn.ucp.application.order.UcpOrderApplicationService;
+import com.aionn.ucp.application.policy.UcpScopePolicy;
 import com.aionn.ucp.application.port.out.commerce.UserRoleQueryPort;
 import com.aionn.ucp.domain.exception.UcpProtocolException;
+import com.aionn.ucp.infrastructure.config.UcpProperties;
 import com.aionn.ucp.infrastructure.web.idempotency.IdempotencyProperties;
 import com.aionn.ucp.infrastructure.web.idempotency.IdempotencyRecord;
 import com.aionn.ucp.infrastructure.web.idempotency.RedisIdempotencyStore;
@@ -34,6 +38,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -78,8 +84,14 @@ class UcpMcpControllerTest {
 
     @BeforeEach
     void setUp() {
+        UcpOAuthSettings oauthSettings = new UcpOAuthSettings("http://localhost:8080",
+                "http://localhost:3000/oauth/consent", Duration.ofHours(1), Duration.ofDays(30), Duration.ofMinutes(5));
+        UcpProperties ucpProperties = new UcpProperties("2026-08-25", "http://localhost:8080/ucp/v1",
+                "Aionn Test", Set.of("https://ucp.dev/schemas/"), false,
+                new UcpProperties.Capabilities(false, false, false, false, false), "", "VND", "");
         controller = new UcpMcpController(catalogService, cartService, checkoutService, orderService,
-                accountService, callerResolver, userRoleQueryPort, mapper, idempotencyStore, idempotencyProperties);
+                accountService, callerResolver, userRoleQueryPort, mapper, idempotencyStore, idempotencyProperties,
+                oauthSettings, ucpProperties);
         authentication = new UsernamePasswordAuthenticationToken("user-1", null, List.of());
         request = new MockHttpServletRequest();
         org.mockito.Mockito.lenient().when(callerResolver.resolveUserId(any(), any(HttpServletRequest.class)))
@@ -184,6 +196,28 @@ class UcpMcpControllerTest {
         assertThat(allowed.path("isError").asBoolean()).isFalse();
         assertThat(allowed.at("/structuredContent/id").asText()).isEqualTo("cart-1");
         verify(cartService).createCart(any(), eq("user-1"));
+    }
+
+    @Test
+    void oauthToolScopeDenialReturns403Challenge() {
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken("user-1", null,
+                List.of(new SimpleGrantedAuthority(UcpOAuthBearerFilter.ROLE_UCP_OAUTH))));
+        request.setAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS, Set.of("scope:basic"));
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"create_cart\","
+                + "\"arguments\":{\"line_items\":[]}}}";
+        try {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> controller.handle(body, authentication, request))
+                    .isInstanceOf(UcpMcpController.OAuthScopeException.class);
+            ResponseEntity<Object> response = controller.handleOAuthScope(
+                    new UcpMcpController.OAuthScopeException(Set.of(UcpScopePolicy.CART_WRITE)));
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+            assertThat(response.getHeaders().getFirst("WWW-Authenticate"))
+                    .contains("error=\"insufficient_scope\"")
+                    .contains("scope=\"dev.ucp.shopping.cart:manage\"")
+                    .contains("resource_metadata=\"http://localhost:8080/.well-known/oauth-protected-resource\"");
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
     }
 
     @Test

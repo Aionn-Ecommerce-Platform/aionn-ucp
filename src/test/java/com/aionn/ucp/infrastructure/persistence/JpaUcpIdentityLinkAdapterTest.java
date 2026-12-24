@@ -4,6 +4,7 @@ import com.aionn.ucp.adapter.rest.dto.identity.UcpIdentityModels.UcpIdentityLink
 import com.aionn.ucp.adapter.rest.dto.identity.UcpIdentityModels.UcpIdentityLinkResponse;
 import com.aionn.ucp.infrastructure.persistence.entity.UcpIdentityLinkEntity;
 import com.aionn.ucp.infrastructure.persistence.repository.UcpIdentityLinkRepository;
+import com.aionn.ucp.infrastructure.persistence.repository.UcpOAuthTokenRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -34,6 +35,8 @@ class JpaUcpIdentityLinkAdapterTest {
 
     @Mock
     private UcpIdentityLinkRepository repository;
+    @Mock
+    private UcpOAuthTokenRepository oauthTokenRepository;
     @Mock
     private PlatformTransactionManager transactionManager;
 
@@ -151,5 +154,28 @@ class JpaUcpIdentityLinkAdapterTest {
     @Test
     void aMissingClockFallsBackToSystemTime() {
         assertThat(new JpaUcpIdentityLinkAdapter(repository, null, transactionManager)).isNotNull();
+    }
+
+    @Test
+    void resavingAnOAuthLinkRevokesItsPreviousTokens() {
+        JpaUcpIdentityLinkAdapter adapterWithTokens = new JpaUcpIdentityLinkAdapter(repository,
+                oauthTokenRepository, Clock.fixed(NOW, ZoneOffset.UTC), transactionManager);
+        UcpIdentityLinkEntity existing = UcpIdentityLinkEntity.builder()
+                .linkId("idlink_oauth")
+                .platformId("client-1")
+                .platformSubject("oauth_client-1_customer-1")
+                .customerId("customer-1")
+                .status("ACTIVE")
+                .linkedAt(NOW.minusSeconds(3600))
+                .metadata(Map.of("link_type", "oauth", "client_name", "Gemini"))
+                .build();
+        when(repository.findByPlatformIdAndPlatformSubject("client-1", "oauth_client-1_customer-1"))
+                .thenReturn(Optional.of(existing));
+        when(repository.saveAndFlush(existing)).thenReturn(existing);
+
+        adapterWithTokens.saveLink(new UcpIdentityLinkRequest("client-1", "oauth_client-1_customer-1",
+                "customer-1", List.of("dev.ucp.shopping.order:read"), Map.of("link_type", "oauth")));
+
+        verify(oauthTokenRepository).revokeByLink("idlink_oauth", NOW);
     }
 }

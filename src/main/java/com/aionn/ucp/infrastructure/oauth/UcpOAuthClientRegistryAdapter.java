@@ -1,5 +1,6 @@
 package com.aionn.ucp.infrastructure.oauth;
 
+import com.aionn.ucp.application.oauth.UcpOAuthScopes;
 import com.aionn.ucp.application.port.out.UcpOAuthClientPort;
 import com.aionn.ucp.infrastructure.config.UcpOAuthProperties;
 import com.aionn.ucp.infrastructure.persistence.entity.UcpOAuthClientEntity;
@@ -104,14 +105,14 @@ public class UcpOAuthClientRegistryAdapter implements UcpOAuthClientPort {
         for (JsonNode node : root) {
             String clientId = text(node, "client_id");
             String platformId = text(node, "platform_id");
-            List<String> redirects = strings(node.get("redirect_uris"));
+            List<String> redirects = stringArray(node.get("redirect_uris"), "redirect_uris");
             if (clientId == null || platformId == null || redirects.isEmpty()) {
                 throw new IllegalStateException(
                         "Each OAuth client needs client_id, platform_id and at least one redirect_uri");
             }
             String name = text(node, "client_name");
             out.put(clientId, new OAuthClient(clientId, name != null ? name : clientId, platformId,
-                    text(node, "client_secret_sha256"), redirects, strings(node.get("scopes"))));
+                    secretHash(node), redirects, scopes(node.get("scopes"))));
         }
         return out;
     }
@@ -121,15 +122,48 @@ public class UcpOAuthClientRegistryAdapter implements UcpOAuthClientPort {
         return v != null && v.isTextual() && !v.asText().isBlank() ? v.asText().trim() : null;
     }
 
-    private static List<String> strings(JsonNode node) {
+    /**
+     * An omitted or null {@code client_secret_sha256} means a public client; any value that is
+     * present must be a 64-character hex SHA-256 hash. A malformed value must never silently
+     * downgrade a confidential client to a public one.
+     */
+    private static String secretHash(JsonNode node) {
+        JsonNode value = node.get("client_secret_sha256");
+        if (value == null || value.isNull()) {
+            return null;
+        }
+        String hash = value.isTextual() ? value.asText().trim() : "";
+        if (!hash.matches("(?i)[0-9a-f]{64}")) {
+            throw new IllegalStateException(
+                    "client_secret_sha256 must be a 64-character hex SHA-256 hash when present");
+        }
+        return hash.toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private static List<String> stringArray(JsonNode node, String field) {
         List<String> out = new ArrayList<>();
-        if (node != null && node.isArray()) {
-            node.forEach(v -> {
-                if (v.isTextual() && !v.asText().isBlank()) {
-                    out.add(v.asText().trim());
-                }
-            });
+        if (node == null || node.isNull()) {
+            return List.of();
+        }
+        if (!node.isArray()) {
+            throw new IllegalStateException(field + " must be an array of strings");
+        }
+        for (JsonNode value : node) {
+            if (!value.isTextual() || value.asText().isBlank()) {
+                throw new IllegalStateException(field + " must contain only non-empty strings");
+            }
+            out.add(value.asText().trim());
         }
         return List.copyOf(out);
+    }
+
+    private static List<String> scopes(JsonNode node) {
+        List<String> scopes = stringArray(node, "scopes");
+        for (String scope : scopes) {
+            if (!UcpOAuthScopes.isSupported(scope)) {
+                throw new IllegalStateException("Unsupported OAuth scope in client configuration: " + scope);
+            }
+        }
+        return scopes;
     }
 }

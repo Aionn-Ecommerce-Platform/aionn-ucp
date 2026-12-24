@@ -1,5 +1,6 @@
 package com.aionn.ucp.application.oauth;
 
+import com.aionn.ucp.adapter.rest.dto.identity.UcpIdentityModels.UcpIdentityLinkRequest;
 import com.aionn.ucp.adapter.rest.dto.identity.UcpIdentityModels.UcpIdentityLinkResponse;
 import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.AccessGrant;
 import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.AuthorizeRequest;
@@ -258,6 +259,71 @@ class UcpOAuthApplicationServiceTest {
     void foreignBearerTokensAreIgnored() {
         assertThat(service.authenticate("eyJhbGciOiJIUzI1NiJ9.payload.sig")).isEmpty();
         assertThat(service.authenticate(null)).isEmpty();
+    }
+
+    @Test
+    void reauthorizingAnActiveLinkRetiresThePreviousGrant() {
+        TokenResponse first = linkCustomer("cust-1");
+        String code = query(service.decide(request("demo-agent", REDIRECT, UcpOAuthScopes.ORDER_READ),
+                "cust-1", true)).get("code");
+        TokenResponse second = exchange("demo-agent", null, code, VERIFIER);
+
+        assertThat(service.authenticate(first.accessToken())).isEmpty();
+        assertThat(service.authenticate(second.accessToken())).isPresent();
+        assertThat(service.authenticate(second.accessToken()).orElseThrow().scopes())
+                .containsExactly(UcpOAuthScopes.ORDER_READ);
+
+        Map<String, String> form = new HashMap<>();
+        form.put("grant_type", "refresh_token");
+        form.put("refresh_token", first.refreshToken());
+        assertThatThrownBy(() -> service.token(new ClientCredentials("demo-agent", null), form))
+                .isInstanceOfSatisfying(UcpOAuthException.class,
+                        ex -> assertThat(ex.getError()).isEqualTo("invalid_grant"));
+
+        UcpIdentityLinkResponse link = links.findAllByCustomerId("cust-1").get(0);
+        assertThat(link.status()).isEqualTo("ACTIVE");
+        assertThat(link.scopes()).containsExactly(UcpOAuthScopes.ORDER_READ);
+    }
+
+    @Test
+    void retiredRefreshTokenCannotRevokeTheReplacementGrant() {
+        TokenResponse first = linkCustomer("cust-1");
+        TokenResponse second = linkCustomer("cust-1");
+
+        // A retry with the credential from the retired grant is acknowledged without touching
+        // the replacement consent.
+        service.revoke(new ClientCredentials("demo-agent", null), first.refreshToken());
+        assertThat(links.findAllByCustomerId("cust-1").get(0).status()).isEqualTo("ACTIVE");
+        assertThat(service.authenticate(second.accessToken())).isPresent();
+
+        // The current refresh token still ends the current grant.
+        service.revoke(new ClientCredentials("demo-agent", null), second.refreshToken());
+        assertThat(links.findAllByCustomerId("cust-1").get(0).status()).isEqualTo("REVOKED");
+        assertThat(service.authenticate(second.accessToken())).isEmpty();
+    }
+
+    @Test
+    void accessTokenIsRejectedOnceItsParentRefreshTokenIsRevoked() {
+        TokenResponse tokens = linkCustomer("cust-1");
+        // Even if the access-token row survives (for example an in-flight refresh inserted it
+        // after the grant was revoked), the parent refresh state invalidates it.
+        store.revokeToken(UcpOAuthApplicationService.sha256(tokens.refreshToken()), clock.instant());
+        assertThat(service.authenticate(tokens.accessToken())).isEmpty();
+    }
+
+    @Test
+    void oauthCannotTakeOverALinkOwnedByAnotherCustomer() {
+        // A legacy integration already bound the platform subject OAuth would derive for
+        // cust-2 to cust-1: redeeming cust-2's consent must not reassign that link.
+        links.saveLink(new UcpIdentityLinkRequest("devplat", "oauth_demo-agent_cust-2", "cust-1",
+                List.of("legacy"), java.util.Map.of()));
+        String code = query(service.decide(request("demo-agent", REDIRECT, SCOPES), "cust-2", true)).get("code");
+        assertThatThrownBy(() -> exchange("demo-agent", null, code, VERIFIER))
+                .isInstanceOfSatisfying(UcpOAuthException.class,
+                        ex -> assertThat(ex.getError()).isEqualTo("invalid_grant"));
+        assertThat(links.findByPlatformAndSubject("devplat", "oauth_demo-agent_cust-2").orElseThrow()
+                .customerId()).isEqualTo("cust-1");
+        assertThat(links.findAllByCustomerId("cust-2")).isEmpty();
     }
 
     // ------------------------------------------------------------- helpers

@@ -62,8 +62,18 @@ public class UcpOAuthBearerFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI();
+        String path = pathWithinApplication(request);
         return !path.startsWith("/ucp/") || path.startsWith("/ucp/oauth2/");
+    }
+
+    /** Request path without the servlet context path, so deployments under a prefix work. */
+    static String pathWithinApplication(HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        String context = request.getContextPath();
+        if (uri != null && context != null && !context.isEmpty() && uri.startsWith(context)) {
+            return uri.substring(context.length());
+        }
+        return uri;
     }
 
     @Override
@@ -101,7 +111,7 @@ public class UcpOAuthBearerFilter extends OncePerRequestFilter {
             }
         }
 
-        Set<String> required = UcpScopePolicy.requiredScopes(request.getMethod(), request.getRequestURI());
+        Set<String> required = UcpScopePolicy.requiredScopes(request.getMethod(), pathWithinApplication(request));
         if (!UcpScopePolicy.allows(grant.permissions(), required)) {
             Set<String> scopes = UcpOAuthScopes.scopesGranting(required);
             String scopeParam = scopes.isEmpty() ? "" : ", scope=\"" + String.join(" ", scopes) + "\"";

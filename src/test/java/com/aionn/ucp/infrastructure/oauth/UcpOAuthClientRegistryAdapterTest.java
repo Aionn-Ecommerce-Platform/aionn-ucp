@@ -38,7 +38,8 @@ class UcpOAuthClientRegistryAdapterTest {
                 Duration.ofDays(30), Duration.ofMinutes(5),
                 """
                 [{"client_id":"demo","client_name":"Demo","platform_id":"partner",
-                  "client_secret_sha256":"abc","redirect_uris":["http://127.0.0.1/callback"],
+                  "client_secret_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "redirect_uris":["http://127.0.0.1/callback"],
                   "scopes":["dev.ucp.shopping.order:read"]}]
                 """);
         adapter = new UcpOAuthClientRegistryAdapter(properties, repository);
@@ -106,10 +107,23 @@ class UcpOAuthClientRegistryAdapterTest {
 
     @Test
     void rejectsMalformedClientConfiguration() {
-        UcpOAuthProperties malformed = new UcpOAuthProperties("", "", Duration.ofHours(1),
-                Duration.ofDays(30), Duration.ofMinutes(5), "{\"not\":\"an array\"}");
-        org.assertj.core.api.Assertions.assertThatThrownBy(
-                        () -> new UcpOAuthClientRegistryAdapter(malformed, repository))
-                .isInstanceOf(IllegalStateException.class);
+        for (String bad : List.of(
+                "{\"not\":\"an array\"}",
+                // Malformed secret hash must not downgrade the client to public.
+                "[{\"client_id\":\"c\",\"platform_id\":\"p\",\"redirect_uris\":[\"https://x/cb\"],"
+                        + "\"client_secret_sha256\":\"not-a-hash\"}]",
+                "[{\"client_id\":\"c\",\"platform_id\":\"p\",\"redirect_uris\":[\"https://x/cb\"],"
+                        + "\"client_secret_sha256\":\"\"}]",
+                "[{\"client_id\":\"c\",\"platform_id\":\"p\",\"redirect_uris\":[\"https://x/cb\"],"
+                        + "\"scopes\":\"dev.ucp.shopping.order:read\"}]",
+                "[{\"client_id\":\"c\",\"platform_id\":\"p\",\"redirect_uris\":[\"https://x/cb\"],"
+                        + "\"scopes\":[\"dev.ucp.shopping.unknown:read\"]}]")) {
+            UcpOAuthProperties malformed = new UcpOAuthProperties("", "", Duration.ofHours(1),
+                    Duration.ofDays(30), Duration.ofMinutes(5), bad);
+            org.assertj.core.api.Assertions.assertThatThrownBy(
+                            () -> new UcpOAuthClientRegistryAdapter(malformed, repository))
+                    .as("config %s", bad)
+                    .isInstanceOf(IllegalStateException.class);
+        }
     }
 }

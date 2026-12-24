@@ -151,9 +151,12 @@ check("MCP list_payment_methods as linked customer", s == 200 and not is_error, 
 
 rpc_cart = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {"name": "create_cart", "arguments": {"line_items": []}}}
-s, b, _ = call("POST", "/ucp/mcp", rpc_cart, {"Authorization": "Bearer " + access})
-check("MCP create_cart outside granted scopes -> insufficient_scope", "insufficient_scope" in json.dumps(b),
-      json.dumps(b)[:160])
+s, b, h = call("POST", "/ucp/mcp", rpc_cart, {"Authorization": "Bearer " + access})
+challenge = h.get("WWW-Authenticate", "")
+check("MCP create_cart outside granted scopes -> 403 challenge with required scope",
+      s == 403 and "insufficient_scope" in challenge
+      and 'scope="dev.ucp.shopping.cart:manage"' in challenge and "resource_metadata=" in challenge,
+      f"{s} {challenge}")
 
 # --- customer link management ------------------------------------------------
 s, links, _ = call("GET", "/ucp/v1/identity/links", headers=auth)

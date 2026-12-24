@@ -80,10 +80,10 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI();
+        String path = UcpOAuthBearerFilter.pathWithinApplication(request);
         // Only gate the capability endpoints, not the public discovery document. The OAuth
         // endpoints authenticate clients (token/revoke) or the signed-in customer (consent) themselves.
-        return !path.startsWith("/ucp") || path.startsWith("/ucp/oauth2/");
+        return path == null || !path.startsWith("/ucp") || path.startsWith("/ucp/oauth2/");
     }
 
     @Override
@@ -163,7 +163,7 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
     }
 
     private boolean isPublicCatalog(HttpServletRequest request) {
-        String path = request.getRequestURI();
+        String path = UcpOAuthBearerFilter.pathWithinApplication(request);
         return path != null && (path.startsWith("/ucp/v1/catalog") || path.startsWith("/ucp/catalog")
                 || path.startsWith("/ucp/schemas"));
     }

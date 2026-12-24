@@ -191,9 +191,14 @@ def main():
             status, body, _ = http_json("POST", meta["token_endpoint"], {
                 "grant_type": "refresh_token", "refresh_token": refresh, "client_id": client_id,
             }, form=True)
-            print("\n  HTTP %s %s" % (status, json.dumps(body, ensure_ascii=False)[:300]))
             if status == 200:
+                # Never print token material: report only non-secret diagnostics.
+                print("\n  HTTP %s (access token refreshed; expires_in=%s scope=%s)"
+                      % (status, body.get("expires_in"), body.get("scope")))
                 access = body["access_token"]
+            else:
+                print("\n  HTTP %s %s" % (status, {k: body.get(k) for k in ("error", "error_description")}
+                                           if isinstance(body, dict) else body))
         elif choice == "5":
             status, body, _ = http_json("POST", meta["revocation_endpoint"], {
                 "token": refresh, "token_type_hint": "refresh_token", "client_id": client_id,
