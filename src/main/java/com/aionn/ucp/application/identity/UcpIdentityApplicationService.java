@@ -8,6 +8,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.util.List;
 import java.util.Optional;
 
 
@@ -55,6 +56,15 @@ public class UcpIdentityApplicationService {
                 return identityLinkPort.saveLink(request);
         }
 
+
+        /** Links that belong to the signed-in customer, so they can review and revoke them. */
+        public List<UcpIdentityLinkResponse> listLinksForCustomer(String callerUserId) {
+                if (callerUserId == null || callerUserId.isBlank()) {
+                        throw new UcpProtocolException(403, "access_denied",
+                                        "Listing identity links requires a signed-in customer", "error");
+                }
+                return identityLinkPort.findAllByCustomerId(callerUserId);
+        }
 
         public UcpIdentityLinkResponse getLink(String platformId, String platformSubject, String callerUserId) {
                 return getLink(platformId, platformSubject, callerUserId, null);

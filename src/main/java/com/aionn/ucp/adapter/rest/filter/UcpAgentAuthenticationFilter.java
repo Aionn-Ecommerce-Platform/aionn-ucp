@@ -80,8 +80,9 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI();
-        // Only gate the capability endpoints, not the public discovery document.
-        return !path.startsWith("/ucp");
+        // Only gate the capability endpoints, not the public discovery document. The OAuth
+        // endpoints authenticate clients (token/revoke) or the signed-in customer (consent) themselves.
+        return !path.startsWith("/ucp") || path.startsWith("/ucp/oauth2/");
     }
 
     @Override

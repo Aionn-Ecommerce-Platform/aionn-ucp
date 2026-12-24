@@ -28,6 +28,20 @@ aionn:
     signature-private-key: ${UCP_SIGNATURE_PRIVATE_KEY:}
     signature-public-key: ${UCP_SIGNATURE_PUBLIC_KEY:}
     payment-handler-environment: ${UCP_PAYMENT_HANDLER_ENVIRONMENT:test}
+    # Storefront buyer JWT verification (same HMAC secret and issuer as the gateway).
+    # Empty secret falls back to resolving the token through the commerce service.
+    buyer-token:
+      secret: ${UCP_BUYER_JWT_SECRET:}
+      issuer: ${UCP_BUYER_JWT_ISSUER:aionn-identity}
+    # OAuth 2.0 authorization server for identity linking (Authorization Code + PKCE).
+    oauth:
+      issuer: ${UCP_OAUTH_ISSUER:}
+      consent-url: ${UCP_OAUTH_CONSENT_URL:}
+      access-token-ttl: ${UCP_OAUTH_ACCESS_TOKEN_TTL:PT1H}
+      refresh-token-ttl: ${UCP_OAUTH_REFRESH_TOKEN_TTL:P30D}
+      code-ttl: ${UCP_OAUTH_CODE_TTL:PT5M}
+      # JSON array of registered clients; see UcpOAuthProperties.
+      clients: ${UCP_OAUTH_CLIENTS:}
     session-cleanup:
       enabled: ${UCP_SESSION_CLEANUP_ENABLED:true}
       delay-ms: ${UCP_SESSION_CLEANUP_DELAY_MS:3600000}

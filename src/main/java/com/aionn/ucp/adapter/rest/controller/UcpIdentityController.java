@@ -23,6 +23,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
 @RestController
 @RequestMapping("/ucp/v1/identity/links")
 @RequiredArgsConstructor
@@ -42,6 +44,14 @@ public class UcpIdentityController {
                 ? identityService.linkIdentity(request, null, caller.platformId())
                 : identityService.linkIdentity(request, caller.userId());
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
+    }
+
+    @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<List<UcpIdentityLinkResponse>> listMyLinks(Authentication authentication) {
+        Caller caller = resolveCaller(authentication);
+        // Only a customer can list their own links; platforms look links up by subject.
+        return ResponseEntity.ok(identityService.listLinksForCustomer(
+                caller.platformId() == null ? caller.userId() : null));
     }
 
     @GetMapping(value = "/{platformId}/{platformSubject}", produces = MediaType.APPLICATION_JSON_VALUE)

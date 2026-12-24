@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -70,6 +71,26 @@ public class InMemoryUcpIdentityLinkAdapter implements UcpIdentityLinkPort {
         }
         return linksByKey.values().stream()
                 .filter(link -> customerId.equals(link.customerId()))
+                .findFirst();
+    }
+
+    @Override
+    public List<UcpIdentityLinkResponse> findAllByCustomerId(String customerId) {
+        if (customerId == null) {
+            return List.of();
+        }
+        return linksByKey.values().stream()
+                .filter(link -> customerId.equals(link.customerId()))
+                .toList();
+    }
+
+    @Override
+    public Optional<UcpIdentityLinkResponse> findByLinkId(String linkId) {
+        if (linkId == null) {
+            return Optional.empty();
+        }
+        return linksByKey.values().stream()
+                .filter(link -> linkId.equals(link.linkId()))
                 .findFirst();
     }
 

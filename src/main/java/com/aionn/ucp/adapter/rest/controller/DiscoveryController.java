@@ -5,6 +5,7 @@ import java.util.List;
 
 import com.aionn.ucp.adapter.rest.dto.response.BusinessProfileResponse;
 import com.aionn.ucp.application.UcpProtocolConstants;
+import com.aionn.ucp.application.oauth.UcpOAuthScopes;
 import com.aionn.ucp.application.port.out.BusinessProfileValidationPort;
 import com.aionn.ucp.application.port.out.UcpSigningPort;
 import com.aionn.ucp.infrastructure.config.UcpProperties;
@@ -76,9 +77,16 @@ public class DiscoveryController {
                         return capabilities;
                 }
                 if (caps.identityLinking()) {
-                        capabilities.put("dev.ucp.common.identity_linking",
-                                        capabilityEntry(version,
-                                                        schemaUrl(version, "common/identity_linking.json")));
+                        // config.scopes: user-authenticated scopes obtainable through OAuth identity linking.
+                        Map<String, Object> scopes = new LinkedHashMap<>();
+                        for (UcpOAuthScopes.ScopeDefinition def : UcpOAuthScopes.all()) {
+                                scopes.put(def.scope(), Map.of("description", Map.of("plain", def.description())));
+                        }
+                        Map<String, Object> entry = new LinkedHashMap<>();
+                        entry.put(KEY_VERSION, version);
+                        entry.put(KEY_SCHEMA, schemaUrl(version, "common/identity_linking.json"));
+                        entry.put("config", Map.of("scopes", scopes));
+                        capabilities.put("dev.ucp.common.identity_linking", List.of(entry));
                 }
                 if (caps.cart()) {
                         capabilities.put("dev.ucp.shopping.cart",
