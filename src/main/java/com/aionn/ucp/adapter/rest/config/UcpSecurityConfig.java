@@ -2,6 +2,7 @@ package com.aionn.ucp.adapter.rest.config;
 
 import com.aionn.ucp.adapter.rest.filter.UcpAgentAuthenticationFilter;
 import com.aionn.ucp.adapter.rest.filter.UcpBuyerAuthenticationFilter;
+import com.aionn.ucp.adapter.rest.filter.UcpOAuthBearerFilter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -19,6 +20,7 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 @RequiredArgsConstructor
 public class UcpSecurityConfig {
 
+    private final UcpOAuthBearerFilter oauthBearerFilter;
     private final UcpBuyerAuthenticationFilter buyerAuthenticationFilter;
     private final UcpAgentAuthenticationFilter agentAuthenticationFilter;
 
@@ -33,6 +35,12 @@ public class UcpSecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(
                                 "/.well-known/ucp",
+                                "/.well-known/oauth-authorization-server",
+                                "/.well-known/openid-configuration",
+                                "/.well-known/oauth-protected-resource",
+                                "/.well-known/oauth-protected-resource/**",
+                                // OAuth endpoints authenticate the client or the customer themselves.
+                                "/ucp/oauth2/**",
                                 "/ucp/v1/catalog/**",
                                 "/ucp/schemas/**",
                                 "/actuator/health",
@@ -42,7 +50,9 @@ public class UcpSecurityConfig {
                                 "/internal/**")
                         .permitAll()
                         .anyRequest().authenticated())
-                .addFilterBefore(buyerAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
+                // Order: linked-platform OAuth tokens, then storefront buyer JWTs, then agent/platform keys.
+                .addFilterBefore(oauthBearerFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(buyerAuthenticationFilter, UcpOAuthBearerFilter.class)
                 .addFilterAfter(agentAuthenticationFilter, UcpBuyerAuthenticationFilter.class);
         return http.build();
     }

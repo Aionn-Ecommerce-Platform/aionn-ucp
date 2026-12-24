@@ -6,6 +6,7 @@ import com.aionn.ucp.application.port.out.commerce.UserRoleQueryPort;
 import com.aionn.ucp.adapter.rest.dto.response.UcpErrorResponse;
 import com.aionn.ucp.adapter.rest.dto.UcpMessage;
 import com.aionn.ucp.application.UcpProtocolConstants;
+import com.aionn.ucp.application.oauth.UcpOAuthSettings;
 import com.aionn.ucp.application.policy.UcpScopePolicy;
 import com.aionn.ucp.infrastructure.config.UcpProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -79,9 +80,10 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        String path = request.getRequestURI();
-        // Only gate the capability endpoints, not the public discovery document.
-        return !path.startsWith("/ucp");
+        String path = UcpOAuthBearerFilter.pathWithinApplication(request);
+        // Only gate the capability endpoints, not the public discovery document. The OAuth
+        // endpoints authenticate clients (token/revoke) or the signed-in customer (consent) themselves.
+        return path == null || !path.startsWith("/ucp") || path.startsWith("/ucp/oauth2/");
     }
 
     @Override
@@ -161,7 +163,7 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
     }
 
     private boolean isPublicCatalog(HttpServletRequest request) {
-        String path = request.getRequestURI();
+        String path = UcpOAuthBearerFilter.pathWithinApplication(request);
         return path != null && (path.startsWith("/ucp/v1/catalog") || path.startsWith("/ucp/catalog")
                 || path.startsWith("/ucp/schemas"));
     }
@@ -258,7 +260,7 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
                 "Agent credential is missing a required scope: " + scopes,
                 UcpMessage.SEVERITY_UNRECOVERABLE);
         response.setStatus(HttpStatus.FORBIDDEN.value());
-        response.setHeader("WWW-Authenticate", "Bearer error=\"insufficient_scope\"");
+        writeOAuthChallenge(response, "error=\"insufficient_scope\"");
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding("UTF-8");
         response.getWriter().write(objectMapper.writeValueAsString(error));
@@ -269,8 +271,33 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
         String version = properties != null ? properties.version() : UcpProtocolConstants.VERSION;
         UcpErrorResponse error = UcpErrorResponse.of(version, code, message, UcpMessage.SEVERITY_UNRECOVERABLE);
         response.setStatus(status.value());
+        if (status == HttpStatus.UNAUTHORIZED) {
+            // MCP clients discover the authorization server through this challenge (RFC 9728).
+            writeOAuthChallenge(response, "signature_invalid".equals(code) ? "error=\"invalid_token\"" : null);
+        }
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding("UTF-8");
         response.getWriter().write(objectMapper.writeValueAsString(error));
+    }
+
+    /**
+     * Adds the RFC 6750 / RFC 9728 {@code resource_metadata} parameter so OAuth-capable MCP
+     * clients know where to fetch protected-resource metadata and start identity linking.
+     */
+    private void writeOAuthChallenge(HttpServletResponse response, String errorParam) {
+        String issuer = UcpOAuthSettings.originOf(properties != null ? properties.restEndpoint() : null);
+        StringBuilder challenge = new StringBuilder("Bearer");
+        if (errorParam != null && !errorParam.isBlank()) {
+            challenge.append(' ').append(errorParam);
+        }
+        if (!issuer.isEmpty()) {
+            if (challenge.indexOf("=") >= 0) {
+                challenge.append(',');
+            }
+            challenge.append(" realm=\"").append(issuer).append('"')
+                    .append(", resource_metadata=\"").append(issuer)
+                    .append("/.well-known/oauth-protected-resource\"");
+        }
+        response.setHeader("WWW-Authenticate", challenge.toString());
     }
 }

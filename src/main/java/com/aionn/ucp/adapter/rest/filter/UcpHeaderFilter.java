@@ -97,7 +97,9 @@ public class UcpHeaderFilter extends OncePerRequestFilter {
 
             // Enforce Content-Type for mutating operations
             String method = request.getMethod();
-            if (isMutatingMethod(method) && request.getRequestURI().startsWith("/ucp")) {
+            // OAuth token/revocation endpoints take application/x-www-form-urlencoded (RFC 6749 / RFC 7009).
+            if (isMutatingMethod(method) && request.getRequestURI().startsWith("/ucp")
+                    && !request.getRequestURI().startsWith("/ucp/oauth2/")) {
                 String contentType = request.getContentType();
                 if (contentType == null || !isJsonContentType(contentType)) {
                     writeErrorResponse(response, HttpStatus.UNSUPPORTED_MEDIA_TYPE,
