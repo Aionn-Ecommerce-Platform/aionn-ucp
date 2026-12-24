@@ -15,3 +15,6 @@
 /.project
 /.settings/
 /.factorypath
+
+__pycache__/
+*.pyc
