@@ -125,7 +125,7 @@ def check_mcp_tools(base, access, checker):
     rpc_cart = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                 "params": {"name": "create_cart", "arguments": {"line_items": []}}}
     status, body, headers = call(base, "POST", "/ucp/mcp", rpc_cart, {"Authorization": "Bearer " + access})
-    challenge = headers.get("WWW-Authenticate", "")
+    challenge = next((v for k, v in headers.items() if k.lower() == "www-authenticate"), "")
     checker.check("MCP create_cart outside granted scopes -> 403 challenge with required scope",
                   status == 403 and "insufficient_scope" in challenge
                   and 'scope="dev.ucp.shopping.cart:manage"' in challenge and "resource_metadata=" in challenge,
@@ -141,5 +141,6 @@ def revoke_and_verify(base, access, auth, link, rpc, checker):
     checker.check("buyer revokes the link", status == 204, body)
 
     status, body, headers = call(base, "POST", "/ucp/mcp", rpc, {"Authorization": "Bearer " + access})
+    www_auth = next((v for k, v in headers.items() if k.lower() == "www-authenticate"), "")
     checker.check("revoked link -> token rejected (401 identity_required)",
-                  status == 401 and "identity_required" in json.dumps(body), headers.get("WWW-Authenticate", ""))
+                  status == 401 and "identity_required" in json.dumps(body), www_auth)

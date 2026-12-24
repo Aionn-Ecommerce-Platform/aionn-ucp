@@ -6,6 +6,7 @@ import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.AccessGrant;
 import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.AuthorizeRequest;
 import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.ClientCredentials;
 import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.TokenResponse;
+import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.ValidatedAuthorization;
 import com.aionn.ucp.application.policy.UcpScopePolicy;
 import com.aionn.ucp.application.port.out.UcpOAuthClientPort;
 import com.aionn.ucp.application.port.out.UcpOAuthClientPort.OAuthClient;
@@ -101,6 +102,17 @@ class UcpOAuthApplicationServiceTest {
         assertThat(link.platformId()).isEqualTo("devplat");
         assertThat(link.scopes()).containsExactly(UcpOAuthScopes.CHECKOUT_MANAGE, UcpOAuthScopes.ORDER_READ);
         assertThat(link.metadata()).containsEntry("link_type", "oauth").containsEntry("client_name", "Demo Agent");
+    }
+
+    @Test
+    void omittedScopeDefaultsToTheScopesTheClientIsAllowed() {
+        AuthorizeRequest noScope = new AuthorizeRequest("code", "demo-agent", REDIRECT, null, "xyz", CHALLENGE, "S256");
+        ValidatedAuthorization open = service.validate(noScope);
+        assertThat(open.scopes()).containsExactlyElementsOf(UcpOAuthScopes.supported());
+
+        AuthorizeRequest restricted = new AuthorizeRequest("code", "server-agent", REDIRECT, "", "xyz",
+                CHALLENGE, "S256");
+        assertThat(service.validate(restricted).scopes()).containsExactly(UcpOAuthScopes.ORDER_READ);
     }
 
     @Test

@@ -133,7 +133,12 @@ public class UcpOAuthApplicationService {
         }
         List<String> scopes = UcpOAuthScopes.parse(req.scope());
         if (scopes.isEmpty()) {
-            throw UcpOAuthException.redirectable("invalid_scope", "scope is required");
+            // Some MCP clients (notably Gemini/Google) omit scope and expect the full set
+            // advertised by scopes_supported. Grant everything the client is allowed.
+            scopes = defaultScopesFor(client);
+            if (scopes.isEmpty()) {
+                throw UcpOAuthException.redirectable("invalid_scope", "Scope not available for this client");
+            }
         }
         for (String scope : scopes) {
             if (!UcpOAuthScopes.isSupported(scope) || !clientAllows(client, scope)) {
@@ -421,6 +426,13 @@ public class UcpOAuthApplicationService {
     private static boolean clientAllows(OAuthClient client, String scope) {
         return client.allowedScopes() == null || client.allowedScopes().isEmpty()
                 || client.allowedScopes().contains(scope);
+    }
+
+    private static List<String> defaultScopesFor(OAuthClient client) {
+        if (client.allowedScopes() == null || client.allowedScopes().isEmpty()) {
+            return UcpOAuthScopes.supported();
+        }
+        return client.allowedScopes().stream().filter(UcpOAuthScopes::isSupported).toList();
     }
 
     /**
