@@ -12,7 +12,8 @@ It plays the "platform" role of the UCP spec, as a native/desktop agent would:
 Only the Python standard library is used. Run against the local stack:
     python tools/oauth-demo/demo_platform.py --base-url http://localhost:8080
 
-The client must be registered in UCP_OAUTH_CLIENTS with redirect URI http://127.0.0.1/callback.
+The client must be registered in UCP_OAUTH_CLIENTS with redirect URI http://127.0.0.1/callback,
+or pass --register to self-register through Dynamic Client Registration (RFC 7591) first.
 """
 import argparse
 import base64
@@ -108,6 +109,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base-url", default="http://localhost:8080", help="Business origin (gateway)")
     ap.add_argument("--client-id", default="demo-ai-assistant")
+    ap.add_argument("--register", action="store_true",
+                    help="Register a new public client through Dynamic Client Registration (RFC 7591)")
+    ap.add_argument("--client-name", default="Demo AI Assistant (DCR)")
     ap.add_argument("--scope", default=DEFAULT_SCOPES)
     args = ap.parse_args()
     base = args.base_url.rstrip("/")
@@ -122,8 +126,23 @@ def main():
     verifier, challenge = pkce_pair()
     state = secrets.token_urlsafe(16)
     redirect_uri, result, done, server = wait_for_callback()
+    client_id = args.client_id
+    if args.register:
+        print("\n1b) Dynamic Client Registration (RFC 7591): %s" % meta["registration_endpoint"])
+        status, reg, _ = http_json("POST", meta["registration_endpoint"], {
+            "client_name": args.client_name,
+            "redirect_uris": [redirect_uri],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none",
+            "scope": args.scope,
+        })
+        if status != 201:
+            sys.exit("   Registration failed: HTTP %s %s" % (status, reg))
+        client_id = reg["client_id"]
+        print("   client_id=%s (public client, no secret)" % client_id)
     authorize_url = meta["authorization_endpoint"] + "?" + urllib.parse.urlencode({
-        "response_type": "code", "client_id": args.client_id, "redirect_uri": redirect_uri,
+        "response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri,
         "scope": args.scope, "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
     })
     print("\n2) Mở trình duyệt để khách hàng đăng nhập và đồng ý cấp quyền:\n   " + authorize_url)
@@ -143,7 +162,7 @@ def main():
     print("\n3) Đổi code lấy token tại", meta["token_endpoint"])
     status, tokens, _ = http_json("POST", meta["token_endpoint"], {
         "grant_type": "authorization_code", "code": result["code"], "redirect_uri": redirect_uri,
-        "code_verifier": verifier, "client_id": args.client_id,
+        "code_verifier": verifier, "client_id": client_id,
     }, form=True)
     if status != 200:
         sys.exit("   Token request failed: HTTP %s %s" % (status, tokens))
@@ -170,14 +189,14 @@ def main():
                                                                  json.dumps(body, ensure_ascii=False)))
         elif choice == "4":
             status, body, _ = http_json("POST", meta["token_endpoint"], {
-                "grant_type": "refresh_token", "refresh_token": refresh, "client_id": args.client_id,
+                "grant_type": "refresh_token", "refresh_token": refresh, "client_id": client_id,
             }, form=True)
             print("\n  HTTP %s %s" % (status, json.dumps(body, ensure_ascii=False)[:300]))
             if status == 200:
                 access = body["access_token"]
         elif choice == "5":
             status, body, _ = http_json("POST", meta["revocation_endpoint"], {
-                "token": refresh, "token_type_hint": "refresh_token", "client_id": args.client_id,
+                "token": refresh, "token_type_hint": "refresh_token", "client_id": client_id,
             }, form=True)
             print("\n  HTTP %s (liên kết đã bị hủy; access token cũ không còn dùng được)" % status)
         elif choice == "q":

@@ -52,9 +52,20 @@ meta = json.loads(b) if s == 200 else {}
 check("AS metadata 200", s == 200, b[:160])
 check("issuer + PKCE + iss support", meta.get("issuer") == BASE and meta.get("code_challenge_methods_supported") == ["S256"]
       and meta.get("authorization_response_iss_parameter_supported") is True)
+check("AS metadata advertises registration_endpoint",
+      meta.get("registration_endpoint") == BASE + "/ucp/oauth2/register", meta.get("registration_endpoint"))
+
+s, h, b = req("GET", "/.well-known/openid-configuration")
+check("OIDC discovery alias 200 with same issuer", s == 200 and json.loads(b).get("issuer") == BASE, b[:120])
 
 s, h, b = req("GET", "/.well-known/oauth-protected-resource")
+prm = json.loads(b) if s == 200 else {}
 check("protected-resource metadata 200", s == 200, b[:160])
+check("PRM resource is the MCP endpoint and points back to the issuer",
+      prm.get("resource") == BASE + "/ucp/mcp" and prm.get("authorization_servers") == [BASE], b[:200])
+
+s, h, b = req("GET", "/.well-known/oauth-protected-resource/ucp/mcp")
+check("path-specific PRM 200", s == 200 and json.loads(b).get("resource") == BASE + "/ucp/mcp", b[:160])
 
 s, h, b = req("GET", "/.well-known/ucp")
 prof = json.loads(b) if s == 200 else {}
@@ -92,6 +103,13 @@ s, h, b = req("POST", "/ucp/oauth2/token", urllib.parse.urlencode({
     "code_verifier": verifier, "client_id": "demo-ai-assistant"}).encode(),
               {"Content-Type": "application/x-www-form-urlencoded"})
 check("token with bad code -> invalid_grant", s == 400 and "invalid_grant" in b, b[:120])
+
+s, h, b = req("POST", "/ucp/mcp", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
+              {"Content-Type": "application/json"})
+check("anonymous MCP call -> 401 with resource_metadata challenge for OAuth discovery",
+      s == 401 and "resource_metadata=" in h.get("WWW-Authenticate", "")
+      and "/.well-known/oauth-protected-resource" in h.get("WWW-Authenticate", ""),
+      h.get("WWW-Authenticate", "")[:200])
 
 s, h, b = req("POST", "/ucp/mcp", json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode(),
               {"Content-Type": "application/json", "Authorization": "Bearer ucpat_forged"})

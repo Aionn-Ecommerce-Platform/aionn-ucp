@@ -1,5 +1,6 @@
 package com.aionn.ucp.application.port.out;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
@@ -25,7 +26,23 @@ public interface UcpOAuthClientPort {
         }
     }
 
+    /** A client created at runtime through Dynamic Client Registration (RFC 7591). */
+    record NewOAuthClient(
+            String clientId,
+            String clientName,
+            String platformId,
+            // Hex SHA-256 of the client secret; null for public clients.
+            String clientSecretSha256,
+            String tokenEndpointAuthMethod,
+            List<String> redirectUris,
+            List<String> allowedScopes,
+            Instant createdAt) {
+    }
+
     Optional<OAuthClient> findClient(String clientId);
 
     Optional<OAuthClient> findByPlatformId(String platformId);
+
+    /** Persists a dynamically registered client and returns its stored form. */
+    OAuthClient registerClient(NewOAuthClient client);
 }

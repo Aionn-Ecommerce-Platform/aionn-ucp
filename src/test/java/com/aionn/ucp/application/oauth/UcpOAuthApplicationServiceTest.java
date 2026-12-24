@@ -62,6 +62,11 @@ class UcpOAuthApplicationServiceTest {
             public Optional<OAuthClient> findByPlatformId(String platformId) {
                 return Optional.empty();
             }
+
+            @Override
+            public OAuthClient registerClient(com.aionn.ucp.application.port.out.UcpOAuthClientPort.NewOAuthClient client) {
+                throw new UnsupportedOperationException("not used by this test");
+            }
         };
         UcpOAuthSettings settings = new UcpOAuthSettings(ISSUER, "https://shop.example/oauth/consent",
                 Duration.ofHours(1), Duration.ofDays(30), Duration.ofMinutes(5));
@@ -143,6 +148,8 @@ class UcpOAuthApplicationServiceTest {
                 "http://127.0.0.1:53817/callback")).isTrue();
         assertThat(UcpOAuthApplicationService.redirectMatches("http://127.0.0.1/callback",
                 "http://127.0.0.1:53817/other")).isFalse();
+        assertThat(UcpOAuthApplicationService.redirectMatches("http://localhost/callback",
+                "http://localhost:53817/callback")).isTrue();
         assertThat(UcpOAuthApplicationService.redirectMatches("https://agent.example/callback",
                 "https://agent.example:8443/callback")).isFalse();
     }

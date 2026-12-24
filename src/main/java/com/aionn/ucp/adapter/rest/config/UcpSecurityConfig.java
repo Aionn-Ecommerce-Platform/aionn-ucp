@@ -36,7 +36,9 @@ public class UcpSecurityConfig {
                         .requestMatchers(
                                 "/.well-known/ucp",
                                 "/.well-known/oauth-authorization-server",
+                                "/.well-known/openid-configuration",
                                 "/.well-known/oauth-protected-resource",
+                                "/.well-known/oauth-protected-resource/**",
                                 // OAuth endpoints authenticate the client or the customer themselves.
                                 "/ucp/oauth2/**",
                                 "/ucp/v1/catalog/**",

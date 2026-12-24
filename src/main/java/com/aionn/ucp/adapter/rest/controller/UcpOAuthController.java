@@ -6,6 +6,8 @@ import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.AuthorizeReque
 import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.ClientCredentials;
 import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.ConsentInfo;
 import com.aionn.ucp.application.oauth.UcpOAuthApplicationService.TokenResponse;
+import com.aionn.ucp.application.oauth.UcpOAuthClientRegistrationService;
+import com.aionn.ucp.application.oauth.UcpOAuthClientRegistrationService.RegisteredClient;
 import com.aionn.ucp.application.oauth.UcpOAuthException;
 import com.aionn.ucp.application.oauth.UcpOAuthScopes;
 import com.aionn.ucp.application.oauth.UcpOAuthSettings;
@@ -39,8 +41,9 @@ import java.util.Set;
 
 /**
  * OAuth 2.0 authorization server endpoints for the {@code dev.ucp.common.identity_linking}
- * capability: RFC 8414 metadata, RFC 9728 protected-resource metadata, the authorization,
- * consent, token (RFC 6749) and revocation (RFC 7009) endpoints.
+ * capability: RFC 8414 metadata (also served at the OIDC discovery alias), RFC 9728
+ * protected-resource metadata, the authorization, consent, token (RFC 6749), revocation
+ * (RFC 7009) and dynamic client registration (RFC 7591) endpoints.
  */
 @RestController
 public class UcpOAuthController {
@@ -49,12 +52,15 @@ public class UcpOAuthController {
             "ROLE_UCP_PLATFORM", "ROLE_UCP_AGENT", "ROLE_UCP_OAUTH");
 
     private final UcpOAuthApplicationService oauthService;
+    private final UcpOAuthClientRegistrationService registrationService;
     private final UcpOAuthSettings settings;
     private final UserRoleQueryPort userRoleQueryPort;
 
     public UcpOAuthController(UcpOAuthApplicationService oauthService,
+            UcpOAuthClientRegistrationService registrationService,
             ObjectProvider<UserRoleQueryPort> userRoleQueryPort) {
         this.oauthService = oauthService;
+        this.registrationService = registrationService;
         this.settings = oauthService.settings();
         this.userRoleQueryPort = userRoleQueryPort != null ? userRoleQueryPort.getIfAvailable() : null;
     }
@@ -68,6 +74,7 @@ public class UcpOAuthController {
         m.put("authorization_endpoint", settings.authorizationEndpoint());
         m.put("token_endpoint", settings.tokenEndpoint());
         m.put("revocation_endpoint", settings.revocationEndpoint());
+        m.put("registration_endpoint", settings.registrationEndpoint());
         m.put("scopes_supported", UcpOAuthScopes.supported());
         m.put("response_types_supported", List.of("code"));
         m.put("grant_types_supported", List.of("authorization_code", "refresh_token"));
@@ -78,14 +85,48 @@ public class UcpOAuthController {
         return m;
     }
 
-    @GetMapping(value = "/.well-known/oauth-protected-resource", produces = MediaType.APPLICATION_JSON_VALUE)
+    /** OIDC discovery alias of the authorization server metadata (UCP platforms fall back to it on 404). */
+    @GetMapping(value = "/.well-known/openid-configuration", produces = MediaType.APPLICATION_JSON_VALUE)
+    public Map<String, Object> openIdConfiguration() {
+        return authorizationServerMetadata();
+    }
+
+    @GetMapping(value = {
+            "/.well-known/oauth-protected-resource",
+            "/.well-known/oauth-protected-resource/**"}, produces = MediaType.APPLICATION_JSON_VALUE)
     public Map<String, Object> protectedResourceMetadata() {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("resource", settings.issuer());
+        m.put("resource", settings.resourceIdentifier());
         m.put("authorization_servers", List.of(settings.issuer()));
         m.put("scopes_supported", UcpOAuthScopes.supported());
         m.put("bearer_methods_supported", List.of("header"));
         return m;
+    }
+
+    // --------------------------------------------- dynamic client registration
+
+    /** RFC 7591 client registration: returns the new client_id (and a one-time secret if confidential). */
+    @PostMapping(value = "/ucp/oauth2/register", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Map<String, Object>> register(@RequestBody(required = false) Map<String, Object> metadata) {
+        RegisteredClient c = registrationService.register(metadata);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("client_id", c.clientId());
+        body.put("client_id_issued_at", c.issuedAt().getEpochSecond());
+        body.put("client_name", c.clientName());
+        body.put("redirect_uris", c.redirectUris());
+        body.put("grant_types", c.grantTypes());
+        body.put("response_types", c.responseTypes());
+        body.put("token_endpoint_auth_method", c.tokenEndpointAuthMethod());
+        body.put("scope", c.scope());
+        if (c.clientSecret() != null) {
+            body.put("client_secret", c.clientSecret());
+            body.put("client_secret_expires_at", 0);
+        }
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .cacheControl(CacheControl.noStore())
+                .header("Pragma", "no-cache")
+                .body(body);
     }
 
     // --------------------------------------------------- authorization endpoint

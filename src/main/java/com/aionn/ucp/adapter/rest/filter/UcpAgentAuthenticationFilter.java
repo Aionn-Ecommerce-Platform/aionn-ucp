@@ -6,6 +6,7 @@ import com.aionn.ucp.application.port.out.commerce.UserRoleQueryPort;
 import com.aionn.ucp.adapter.rest.dto.response.UcpErrorResponse;
 import com.aionn.ucp.adapter.rest.dto.UcpMessage;
 import com.aionn.ucp.application.UcpProtocolConstants;
+import com.aionn.ucp.application.oauth.UcpOAuthSettings;
 import com.aionn.ucp.application.policy.UcpScopePolicy;
 import com.aionn.ucp.infrastructure.config.UcpProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -259,7 +260,7 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
                 "Agent credential is missing a required scope: " + scopes,
                 UcpMessage.SEVERITY_UNRECOVERABLE);
         response.setStatus(HttpStatus.FORBIDDEN.value());
-        response.setHeader("WWW-Authenticate", "Bearer error=\"insufficient_scope\"");
+        writeOAuthChallenge(response, "Bearer error=\"insufficient_scope\"");
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding("UTF-8");
         response.getWriter().write(objectMapper.writeValueAsString(error));
@@ -270,8 +271,27 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
         String version = properties != null ? properties.version() : UcpProtocolConstants.VERSION;
         UcpErrorResponse error = UcpErrorResponse.of(version, code, message, UcpMessage.SEVERITY_UNRECOVERABLE);
         response.setStatus(status.value());
+        if (status == HttpStatus.UNAUTHORIZED) {
+            // MCP clients discover the authorization server through this challenge (RFC 9728).
+            writeOAuthChallenge(response, "signature_invalid".equals(code)
+                    ? "Bearer error=\"invalid_token\"" : "Bearer");
+        }
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding("UTF-8");
         response.getWriter().write(objectMapper.writeValueAsString(error));
+    }
+
+    /**
+     * Adds the RFC 6750 / RFC 9728 {@code resource_metadata} parameter so OAuth-capable MCP
+     * clients know where to fetch protected-resource metadata and start identity linking.
+     */
+    private void writeOAuthChallenge(HttpServletResponse response, String challengePrefix) {
+        String issuer = UcpOAuthSettings.originOf(properties != null ? properties.restEndpoint() : null);
+        if (issuer.isEmpty()) {
+            response.setHeader("WWW-Authenticate", challengePrefix);
+            return;
+        }
+        response.setHeader("WWW-Authenticate", challengePrefix + ", realm=\"" + issuer + "\""
+                + ", resource_metadata=\"" + issuer + "/.well-known/oauth-protected-resource\"");
     }
 }

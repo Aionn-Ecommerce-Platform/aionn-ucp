@@ -395,8 +395,8 @@ public class UcpOAuthApplicationService {
     }
 
     /**
-     * Exact string match, except for loopback redirect URIs (127.0.0.1 / [::1]) where the port
-     * is ignored, as required for native clients (RFC 8252 §7.3).
+     * Exact string match, except for loopback redirect URIs (127.0.0.1 / [::1] / localhost)
+     * where the port is ignored, as required for native clients (RFC 8252 §7.3).
      */
     static boolean redirectMatches(String registered, String requested) {
         if (registered.equals(requested)) {
@@ -406,7 +406,7 @@ public class UcpOAuthApplicationService {
             URI a = new URI(registered);
             URI b = new URI(requested);
             String host = a.getHost();
-            if (host == null || !(host.equals("127.0.0.1") || host.equals("[::1]"))) {
+            if (host == null || !(host.equals("127.0.0.1") || host.equals("[::1]") || host.equalsIgnoreCase("localhost"))) {
                 return false;
             }
             return Objects.equals(a.getScheme(), b.getScheme())
