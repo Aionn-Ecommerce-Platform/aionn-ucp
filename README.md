@@ -184,7 +184,7 @@ The adapter therefore needs these local-only settings in `aionn-microservices/en
 `UCP_SIGNATURE_PRIVATE_KEY` / `UCP_SIGNATURE_PUBLIC_KEY` must be set for the webhook signature
 tests: every delivery is signed (RFC 9421) and carries `Webhook-Id`, `Webhook-Timestamp`,
 `Content-Digest` and `UCP-Agent`, with the order entity (as Get Order returns it) as the body.
-The latest run passed 109 checks, with 60 skipped (optional triggers the store does not
+The latest run passed 110 checks, with 60 skipped (optional triggers the store does not
 declare) and 0 failures.
 
 Running `./gradlew bootRun` on the host requires reachable dependencies: PostgreSQL
