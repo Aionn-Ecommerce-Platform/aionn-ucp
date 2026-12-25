@@ -122,8 +122,12 @@ def check_mcp_tools(base, access, checker):
     checker.check("MCP list_payment_methods as linked customer", status == 200 and not is_error and valid_response,
                   json.dumps(body)[:200])
 
+    # UCP tools carry the platform profile in meta (checkout/mcp.md); the scope check runs after
+    # the binding checks, so a request without it would be rejected as malformed before the scope.
     rpc_cart = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": {"name": "create_cart", "arguments": {"line_items": []}}}
+                "params": {"name": "create_cart", "arguments": {
+                    "line_items": [],
+                    "meta": {"ucp-agent": {"profile": "https://agent.example/.well-known/ucp"}}}}}
     status, body, headers = call(base, "POST", "/ucp/mcp", rpc_cart, {"Authorization": "Bearer " + access})
     challenge = next((v for k, v in headers.items() if k.lower() == "www-authenticate"), "")
     checker.check("MCP create_cart outside granted scopes -> 403 challenge with required scope",

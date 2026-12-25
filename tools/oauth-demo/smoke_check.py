@@ -61,8 +61,10 @@ check("OIDC discovery alias 200 with same issuer", s == 200 and json.loads(b).ge
 s, h, b = req("GET", "/.well-known/oauth-protected-resource")
 prm = json.loads(b) if s == 200 else {}
 check("protected-resource metadata 200", s == 200, b[:160])
-check("PRM resource is the MCP endpoint and points back to the issuer",
-      prm.get("resource") == BASE + "/ucp/mcp" and prm.get("authorization_servers") == [BASE], b[:200])
+# RFC 9728 section 3.1: the root document describes the origin; the MCP endpoint has its own
+# path-specific document at /.well-known/oauth-protected-resource/ucp/mcp (checked below).
+check("root PRM resource is the origin and points back to the issuer",
+      prm.get("resource") == BASE and prm.get("authorization_servers") == [BASE], b[:200])
 
 s, h, b = req("GET", "/.well-known/oauth-protected-resource/ucp/mcp")
 check("path-specific PRM 200", s == 200 and json.loads(b).get("resource") == BASE + "/ucp/mcp", b[:160])
