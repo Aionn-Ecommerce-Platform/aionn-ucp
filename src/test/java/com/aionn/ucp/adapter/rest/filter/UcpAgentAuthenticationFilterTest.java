@@ -83,7 +83,8 @@ class UcpAgentAuthenticationFilterTest {
         assertThat(response.getHeader("WWW-Authenticate"))
                 .startsWith("Bearer realm=\"http://localhost:8080\"")
                 .doesNotContain("Bearer,")
-                .contains("resource_metadata=\"http://localhost:8080/.well-known/oauth-protected-resource\"");
+                // RFC 9728 section 3.1: the metadata of the protected resource the request targeted.
+                .contains("resource_metadata=\"http://localhost:8080/.well-known/oauth-protected-resource/ucp/v1\"");
     }
 
     @Test

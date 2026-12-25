@@ -26,11 +26,27 @@ public class UcpWebhookDeliveryScheduler {
     private final Clock clock;
 
     @Scheduled(fixedDelayString = "${aionn.ucp.webhook.poll-delay-ms:5000}")
-    @SchedulerLock(name = "ucp-webhook-delivery", lockAtMostFor = "PT5M", lockAtLeastFor = "PT5S")
+    @SchedulerLock(name = "ucp-webhook-delivery", lockAtMostFor = "PT5M",
+            lockAtLeastFor = "${aionn.ucp.webhook.lock-at-least-for:PT5S}")
     public void deliverPending() {
         for (UcpWebhookDeliveryStore.PendingDelivery delivery : store.findPending(properties.batchSize())) {
             deliver(delivery);
         }
+    }
+
+    // How long an immediate attempt owns the row before the poller may take over if it never finishes.
+    private static final Duration IMMEDIATE_LEASE = Duration.ofMinutes(2);
+
+    /**
+     * Delivers one queued event right away (for instance the order-created event). Only one sender
+     * owns a row: the attempt first takes the row's lease, so the poller cannot pick the same event
+     * while this delivery is in flight.
+     */
+    public void deliverNow(String deliveryId) {
+        if (!store.claimForImmediateDelivery(deliveryId, IMMEDIATE_LEASE)) {
+            return;
+        }
+        store.findPendingById(deliveryId).ifPresent(this::deliver);
     }
 
     private void deliver(UcpWebhookDeliveryStore.PendingDelivery delivery) {

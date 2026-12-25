@@ -65,7 +65,12 @@ public class PinnedBusinessProfileValidator implements BusinessProfileValidation
             }
             for (JsonNode handler : entries) {
                 verifySpecUrl(name, handler.get("spec"));
-                verifySchemaAuthority(name, handler.get("schema"));
+                // A capability MUST declare a schema; a payment handler declares one only when
+                // its handler defines it (overview, Authority Binding). A declared schema is
+                // still bound to the handler's namespace authority.
+                if (handler.hasNonNull("schema")) {
+                    verifySchemaAuthority(name, handler.get("schema"));
+                }
             }
         });
     }

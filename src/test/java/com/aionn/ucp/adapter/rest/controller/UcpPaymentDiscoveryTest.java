@@ -19,7 +19,7 @@ class UcpPaymentDiscoveryTest {
     void discoveryAdvertisesStripeTokenizerHandlerAndDiscountExtension() {
         UcpProperties properties = new UcpProperties(
                 "2026-08-25",
-                "https://api.tuantranpro.id.vn/ucp/v1",
+                "https://tuantranpro.id.vn/ucp/v1",
                 "Aionn Commerce",
                 Set.of("https://ucp.dev/schemas/"),
                 true,
@@ -59,16 +59,16 @@ class UcpPaymentDiscoveryTest {
         assertThat(profile.at("/ucp/services/dev.ucp.shopping/0/transport").asText()).isEqualTo("rest");
         assertThat(profile.at("/ucp/services/dev.ucp.shopping/1/transport").asText()).isEqualTo("mcp");
         assertThat(profile.at("/ucp/services/dev.ucp.shopping/1/endpoint").asText())
-                .isEqualTo("https://api.tuantranpro.id.vn/ucp/mcp");
+                .isEqualTo("https://tuantranpro.id.vn/ucp/mcp");
         assertThat(profile.at("/ucp/services/dev.ucp.shopping/1/version").asText()).isEqualTo("2026-08-25");
         assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.discount/0/schema").asText())
-                .isEqualTo("https://ucp.dev/schemas/shopping/discount.json");
+                .isEqualTo("https://ucp.dev/2026-08-25/schemas/shopping/discount.json");
         assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.checkout/0/schema").asText())
-                .isEqualTo("https://ucp.dev/schemas/shopping/checkout.json");
+                .isEqualTo("https://ucp.dev/2026-08-25/schemas/shopping/checkout.json");
         assertThat(profile.at("/ucp/capabilities/dev.ucp.common.payment.authentication/0/extends").asText())
                 .isEqualTo("dev.ucp.shopping.checkout");
         assertThat(profile.at("/ucp/capabilities/dev.ucp.common.payment.authentication/0/schema").asText())
-                .isEqualTo("https://ucp.dev/schemas/common/payment_authentication.json");
+                .isEqualTo("https://ucp.dev/2026-08-25/schemas/common/payment_authentication.json");
     }
 
     @Test

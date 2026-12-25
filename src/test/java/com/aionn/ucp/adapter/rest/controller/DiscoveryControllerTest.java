@@ -71,7 +71,7 @@ class DiscoveryControllerTest {
                 assertThat(schema.validate(profile)).isEmpty();
                 assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.cart").isArray()).isTrue();
                 assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.cart/0/schema").asText())
-                                .isEqualTo("https://ucp.dev/schemas/shopping/cart.json");
+                                .isEqualTo("https://ucp.dev/2026-08-25/schemas/shopping/cart.json");
                 assertThat(profile.at("/ucp/services/dev.ucp.shopping/0/endpoint").asText())
                                 .isEqualTo("http://localhost:8080/ucp/v1");
         }
@@ -94,7 +94,7 @@ class DiscoveryControllerTest {
                 assertThat(schema.validate(profile)).isEmpty();
                 assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.checkout").isArray()).isTrue();
                 assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.checkout/0/schema").asText())
-                                .isEqualTo("https://ucp.dev/schemas/shopping/checkout.json");
+                                .isEqualTo("https://ucp.dev/2026-08-25/schemas/shopping/checkout.json");
                 assertThat(profile.at("/ucp/services/dev.ucp.shopping/0/endpoint").asText())
                                 .isEqualTo("http://localhost:8080/ucp/v1");
         }
@@ -117,10 +117,10 @@ class DiscoveryControllerTest {
                 assertThat(schema.validate(profile)).isEmpty();
                 assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.catalog.search").isArray()).isTrue();
                 assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.catalog.search/0/schema").asText())
-                                .isEqualTo("https://ucp.dev/schemas/shopping/catalog_search.json");
+                                .isEqualTo("https://ucp.dev/2026-08-25/schemas/shopping/catalog_search.json");
                 assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.catalog.lookup").isArray()).isTrue();
                 assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.catalog.lookup/0/schema").asText())
-                                .isEqualTo("https://ucp.dev/schemas/shopping/catalog_lookup.json");
+                                .isEqualTo("https://ucp.dev/2026-08-25/schemas/shopping/catalog_lookup.json");
                 assertThat(profile.at("/ucp/services/dev.ucp.shopping/0/endpoint").asText())
                                 .isEqualTo("http://localhost:8080/ucp/v1");
         }
@@ -143,7 +143,7 @@ class DiscoveryControllerTest {
                 assertThat(schema.validate(profile)).isEmpty();
                 assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.order").isArray()).isTrue();
                 assertThat(profile.at("/ucp/capabilities/dev.ucp.shopping.order/0/schema").asText())
-                                .isEqualTo("https://ucp.dev/schemas/shopping/order.json");
+                                .isEqualTo("https://ucp.dev/2026-08-25/schemas/shopping/order.json");
                 assertThat(profile.at("/ucp/services/dev.ucp.shopping/0/endpoint").asText())
                                 .isEqualTo("http://localhost:8080/ucp/v1");
         }
@@ -166,7 +166,7 @@ class DiscoveryControllerTest {
                 assertThat(schema.validate(profile)).isEmpty();
                 assertThat(profile.at("/ucp/capabilities/dev.ucp.common.identity_linking").isArray()).isTrue();
                 assertThat(profile.at("/ucp/capabilities/dev.ucp.common.identity_linking/0/schema").asText())
-                                .isEqualTo("https://ucp.dev/schemas/common/identity_linking.json");
+                                .isEqualTo("https://ucp.dev/2026-08-25/schemas/common/identity_linking.json");
                 assertThat(profile.at("/ucp/services/dev.ucp.common/0/endpoint").asText())
                                 .isEqualTo("http://localhost:8080/ucp/v1");
         }

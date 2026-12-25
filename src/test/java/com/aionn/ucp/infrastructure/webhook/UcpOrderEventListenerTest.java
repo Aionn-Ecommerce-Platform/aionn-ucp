@@ -10,6 +10,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -18,14 +20,19 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
 class UcpOrderEventListenerTest {
+
+    private static final String WEBHOOK_URL = "https://agent.example/webhooks";
 
     @Mock
     private UcpCheckoutSessionPort sessionPort;
@@ -33,13 +40,24 @@ class UcpOrderEventListenerTest {
     @Mock
     private UcpWebhookDeliveryStore deliveryStore;
 
+    @Mock
+    private UcpCheckoutWebhookTargetStore targetStore;
+
+    @Mock
+    private UcpOrderWebhookEvents events;
+
     private UcpOrderEventListener listener;
     private final Instant now = Instant.parse("2026-09-19T10:00:00Z");
 
     @BeforeEach
     void setUp() {
         Clock clock = Clock.fixed(now, ZoneId.of("UTC"));
-        listener = new UcpOrderEventListener(sessionPort, deliveryStore, clock);
+        listener = new UcpOrderEventListener(sessionPort, deliveryStore, targetStore, events, clock);
+        when(targetStore.find(anyString())).thenReturn(Optional.empty());
+        when(deliveryStore.findWebhookUrlForOrder(anyString())).thenReturn(Optional.empty());
+        when(events.event(anyString(), anyString(), anyString(), any(Instant.class)))
+                .thenAnswer(inv -> Optional.of(new UcpWebhookEvent(inv.getArgument(0), inv.getArgument(1),
+                        inv.getArgument(2), inv.getArgument(3), Map.of("id", inv.getArgument(2)))));
     }
 
     private UcpCheckoutSession sampleSession(String orderId, String webhookUrl) {
@@ -50,90 +68,102 @@ class UcpOrderEventListenerTest {
     }
 
     @Test
-    void orderPlacedDispatchesWebhookWhenRegistered() {
+    void orderPlacedIsTheOrderCreatedEventWithItsFixedId() {
         String orderId = "ord_100";
-        String webhookUrl = "https://agent.example/webhooks";
-        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, webhookUrl)));
+        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, WEBHOOK_URL)));
 
         listener.onEvent(new UcpOrderEvent("evt_1", "order.placed", orderId, now,
                 Map.of("total_amount", 50000, "currency", "VND")));
 
         ArgumentCaptor<UcpWebhookEvent> captor = ArgumentCaptor.forClass(UcpWebhookEvent.class);
-        verify(deliveryStore).enqueue(eq(webhookUrl), captor.capture());
-
+        verify(deliveryStore).enqueue(eq(WEBHOOK_URL), captor.capture());
         UcpWebhookEvent dispatched = captor.getValue();
-        assertThat(dispatched.eventType()).isEqualTo("order.placed");
+        // Shares the id the checkout completion uses, so the store keeps one delivery.
+        assertThat(dispatched.eventId()).isEqualTo(UcpOrderWebhookEvents.createdEventId(orderId));
+        assertThat(dispatched.eventType()).isEqualTo(UcpOrderWebhookEvents.ORDER_CREATED);
         assertThat(dispatched.orderId()).isEqualTo(orderId);
-        assertThat(dispatched.eventId()).isEqualTo("evt_1");
         assertThat(dispatched.occurredAt()).isEqualTo(now);
     }
 
     @Test
-    void orderShippedDispatchesWebhookWhenRegistered() {
+    void laterEventsCarryTheFullOrderEntity() {
         String orderId = "ord_200";
-        String webhookUrl = "https://agent.example/webhooks";
-        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, webhookUrl)));
+        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, WEBHOOK_URL)));
 
         listener.onEvent(new UcpOrderEvent("evt_2", "order.shipped", orderId, now,
                 Map.of("shipment_id", "shipment_99")));
 
         ArgumentCaptor<UcpWebhookEvent> captor = ArgumentCaptor.forClass(UcpWebhookEvent.class);
-        verify(deliveryStore).enqueue(eq(webhookUrl), captor.capture());
-
-        UcpWebhookEvent dispatched = captor.getValue();
-        assertThat(dispatched.eventType()).isEqualTo("order.shipped");
-        assertThat(dispatched.data()).containsEntry("shipment_id", "shipment_99");
+        verify(deliveryStore).enqueue(eq(WEBHOOK_URL), captor.capture());
+        assertThat(captor.getValue().eventId()).isEqualTo("evt_2");
+        assertThat(captor.getValue().eventType()).isEqualTo("order.shipped");
+        assertThat(captor.getValue().data()).containsEntry("id", orderId);
     }
 
     @Test
-    void orderCompletedDispatchesWebhookWhenRegistered() {
+    void theCheckoutsBoundTargetIsAuthoritative() {
+        String orderId = "ord_350";
+        String bound = "https://bound.example/orders/events";
+        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, WEBHOOK_URL)));
+        when(targetStore.find("chk_1")).thenReturn(Optional.of(bound));
+        when(deliveryStore.findWebhookUrlForOrder(orderId)).thenReturn(Optional.of("https://stale.example/hook"));
+
+        listener.onEvent(new UcpOrderEvent("evt_35", "order.shipped", orderId, now, Map.of()));
+
+        verify(deliveryStore).enqueue(eq(bound), any(UcpWebhookEvent.class));
+        verify(deliveryStore, never()).findWebhookUrlForOrder(orderId);
+    }
+
+    @Test
+    void sendsLaterEventsWhereTheOrdersFirstEventWentWhenNoTargetIsBound() {
         String orderId = "ord_300";
-        String webhookUrl = "https://agent.example/webhooks";
-        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, webhookUrl)));
+        String platformUrl = "https://platform.example/orders/events";
+        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, WEBHOOK_URL)));
+        when(deliveryStore.findWebhookUrlForOrder(orderId)).thenReturn(Optional.of(platformUrl));
 
         listener.onEvent(new UcpOrderEvent("evt_3", "order.completed", orderId, now, Map.of()));
 
-        ArgumentCaptor<UcpWebhookEvent> captor = ArgumentCaptor.forClass(UcpWebhookEvent.class);
-        verify(deliveryStore).enqueue(eq(webhookUrl), captor.capture());
-        assertThat(captor.getValue().eventType()).isEqualTo("order.completed");
+        verify(deliveryStore).enqueue(eq(platformUrl), any(UcpWebhookEvent.class));
     }
 
     @Test
-    void orderCancelledDispatchesWebhookWhenRegistered() {
+    void cancelledAndApprovedEventsAreDelivered() {
         String orderId = "ord_400";
-        String webhookUrl = "https://agent.example/webhooks";
-        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, webhookUrl)));
+        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, WEBHOOK_URL)));
 
-        listener.onEvent(new UcpOrderEvent("evt_4", "order.cancelled", orderId, now,
-                Map.of("reason_code", "USER_CANCELLED", "reason", "Changed mind")));
+        listener.onEvent(new UcpOrderEvent("evt_4", "order.cancelled", orderId, now, Map.of()));
+        listener.onEvent(new UcpOrderEvent("evt_5", "order.approved", orderId, now, Map.of()));
 
         ArgumentCaptor<UcpWebhookEvent> captor = ArgumentCaptor.forClass(UcpWebhookEvent.class);
-        verify(deliveryStore).enqueue(eq(webhookUrl), captor.capture());
-        assertThat(captor.getValue().eventType()).isEqualTo("order.cancelled");
-        assertThat(captor.getValue().data()).containsEntry("reason_code", "USER_CANCELLED");
+        verify(deliveryStore, org.mockito.Mockito.times(2)).enqueue(eq(WEBHOOK_URL), captor.capture());
+        assertThat(captor.getAllValues()).extracting(UcpWebhookEvent::eventType)
+                .containsExactly("order.cancelled", "order.approved");
     }
 
     @Test
-    void orderApprovedDispatchesWebhookWhenRegistered() {
-        String orderId = "ord_500";
-        String webhookUrl = "https://agent.example/webhooks";
-        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, webhookUrl)));
+    void skipsUnsupportedEventsUnknownOrdersAndOrdersWithoutTarget() {
+        listener.onEvent(new UcpOrderEvent("evt_u", "order.refunded", "ord_x", now, Map.of()));
 
-        listener.onEvent(new UcpOrderEvent("evt_5", "order.approved", orderId, now,
-                Map.of("payment_id", "pay_1")));
-
-        verify(deliveryStore).enqueue(eq(webhookUrl), any(UcpWebhookEvent.class));
-    }
-
-    @Test
-    void skipsDispatchWhenNoSessionFoundOrNoWebhookUrl() {
         when(sessionPort.findByOrderId("ord_missing")).thenReturn(Optional.empty());
         listener.onEvent(new UcpOrderEvent("evt_x", "order.completed", "ord_missing", now, Map.of()));
-        verify(deliveryStore, never()).enqueue(any(), any());
 
         when(sessionPort.findByOrderId("ord_no_webhook"))
                 .thenReturn(Optional.of(sampleSession("ord_no_webhook", null)));
         listener.onEvent(new UcpOrderEvent("evt_y", "order.completed", "ord_no_webhook", now, Map.of()));
+
+        verify(deliveryStore, never()).enqueue(any(), any());
+    }
+
+    @Test
+    void anUnreadableOrderSnapshotIsNotAcknowledgedSoTheEventCanBeRetried() {
+        String orderId = "ord_late";
+        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, WEBHOOK_URL)));
+        when(events.event(eq("evt_z"), anyString(), eq(orderId), any(Instant.class))).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> listener.onEvent(
+                new UcpOrderEvent("evt_z", "order.completed", orderId, now, Map.of())))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(orderId);
         verify(deliveryStore, never()).enqueue(any(), any());
     }
 }

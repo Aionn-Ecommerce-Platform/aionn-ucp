@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://api.tuantranpro.id.vn/ucp/schemas/cod.json",
+  "$id": "https://tuantranpro.id.vn/ucp/schemas/cod.json",
   "title": "Aionn Cash on Delivery Payment Handler",
   "description": "Handler configuration and instrument shape for cash on delivery.",
   "type": "object",

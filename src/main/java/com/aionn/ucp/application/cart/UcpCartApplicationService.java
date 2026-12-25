@@ -33,6 +33,8 @@ import org.springframework.stereotype.Service;
 public class UcpCartApplicationService {
 
     public static final String CART_SCHEMA_URI = UcpProtocolConstants.CART_SCHEMA_URI;
+    private static final String CAP_CART = "dev.ucp.shopping.cart";
+    private static final String CAP_DISCOUNT = "dev.ucp.shopping.discount";
     private static final String CART_CREATE_SCHEMA = "https://ucp.dev/schemas/requests/cart-create.json";
     private static final String CART_UPDATE_SCHEMA = "https://ucp.dev/schemas/requests/cart-update.json";
     private static final int MAX_LINE_ITEMS = 100;
@@ -127,10 +129,12 @@ public class UcpCartApplicationService {
                         "$.id"));
         verifyOwnership(existing, authenticatedUserId);
 
-        CartOperationsPort.CartSnapshot cleared = cartPort.clearCart(cartId, existing.userId());
-
-        UcpCartResponse response = buildCartResponse(cleared);
+        // Cancel Cart returns the cart state before deletion (cart spec, Cancel Cart). It must not
+        // depend on the items still being available: a cart whose item went out of stock can still
+        // be canceled, so an unavailable item is shown at zero rather than failing the cancel.
+        UcpCartResponse response = buildCartResponse(existing, true);
         validateResponseSchema(response);
+        cartPort.clearCart(cartId, existing.userId());
         return response;
     }
 
@@ -213,6 +217,11 @@ public class UcpCartApplicationService {
     }
 
     private UcpCartResponse buildCartResponse(CartOperationsPort.CartSnapshot snapshot) {
+        return buildCartResponse(snapshot, false);
+    }
+
+    private UcpCartResponse buildCartResponse(CartOperationsPort.CartSnapshot snapshot,
+            boolean tolerateUnavailable) {
         List<String> skuIds = new ArrayList<>(snapshot.items().keySet());
         Map<String, PricingQueryPort.SkuPricing> pricingMap = skuIds.isEmpty() ? Map.of()
                 : pricingPort.resolvePricing(skuIds);
@@ -240,12 +249,14 @@ public class UcpCartApplicationService {
             }
 
             // A SKU that became unavailable or unpriced between add-to-cart and this
-            // read must not be rendered at price 0.
-            if (pricing == null || !pricing.active() || pricing.price() == null) {
+            // read must not be rendered at price 0, except on Cancel Cart where the cart is
+            // returned as it stood and then deleted.
+            boolean priced = pricing != null && pricing.active() && pricing.price() != null;
+            if (!priced && !tolerateUnavailable) {
                 throw new UcpProtocolException(400, "item_not_found",
                         "Item no longer available: " + skuId, "error", "$.line_items[].item.id");
             }
-            if (pricing.currency() != null) {
+            if (priced && pricing.currency() != null) {
                 if (resolvedCurrency != null && !resolvedCurrency.equalsIgnoreCase(pricing.currency())) {
                     throw new UcpProtocolException(400, "mixed_currency_not_supported",
                             "Cart contains items with mixed currencies: " + resolvedCurrency + " and "
@@ -254,8 +265,8 @@ public class UcpCartApplicationService {
                 }
                 resolvedCurrency = pricing.currency();
             }
-            long unitPriceMinor = toMinorUnits(pricing.price(),
-                    resolvedCurrency != null ? resolvedCurrency : protocolPolicy.marketCurrency());
+            long unitPriceMinor = priced ? toMinorUnits(pricing.price(),
+                    resolvedCurrency != null ? resolvedCurrency : protocolPolicy.marketCurrency()) : 0L;
 
             long itemTotal = unitPriceMinor * qty;
             calculatedSubtotal += itemTotal;
@@ -276,7 +287,8 @@ public class UcpCartApplicationService {
                 UcpTotalResponse.subtotal(calculatedSubtotal),
                 UcpTotalResponse.total(calculatedSubtotal));
 
-        UcpResponseMetadata ucpMetadata = UcpResponseMetadata.success(UcpProtocolConstants.VERSION);
+        UcpResponseMetadata ucpMetadata = UcpResponseMetadata.success(UcpProtocolConstants.VERSION,
+                CAP_CART, CAP_DISCOUNT);
 
         Instant expiresAtInstant = (snapshot.createdAt() != null ? snapshot.createdAt() : clock.instant())
                 .plus(protocolPolicy.cartExpiry());

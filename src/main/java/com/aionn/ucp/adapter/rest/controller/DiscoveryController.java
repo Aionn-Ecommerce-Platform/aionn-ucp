@@ -4,10 +4,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 
 import com.aionn.ucp.adapter.rest.dto.response.BusinessProfileResponse;
-import com.aionn.ucp.application.UcpProtocolConstants;
 import com.aionn.ucp.application.oauth.UcpOAuthScopes;
 import com.aionn.ucp.application.port.out.BusinessProfileValidationPort;
 import com.aionn.ucp.application.port.out.UcpSigningPort;
+import com.aionn.ucp.infrastructure.config.UcpPolicyProperties;
 import com.aionn.ucp.infrastructure.config.UcpProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.Map;
@@ -26,7 +26,9 @@ public class DiscoveryController {
         @Autowired
         public DiscoveryController(BusinessProfileValidationPort validator,
                         @Autowired(required = false) UcpProperties properties,
-                        @Autowired(required = false) UcpSigningPort signingPort) {
+                        @Autowired(required = false) UcpSigningPort signingPort,
+                        @Autowired(required = false) UcpPolicyProperties policy) {
+                UcpPolicyProperties effectivePolicy = policy != null ? policy : UcpPolicyProperties.defaults();
                 String version = properties != null ? properties.version() : BusinessProfileResponse.PROTOCOL_VERSION;
                 UcpProperties.Capabilities caps = (properties != null) ? properties.capabilities() : null;
                 String endpoint = properties != null ? properties.restEndpoint() : null;
@@ -35,11 +37,11 @@ public class DiscoveryController {
                 }
 
                 Map<String, Object> services = buildServices(caps, version, endpoint);
-                Map<String, Object> capabilities = buildCapabilities(caps, version);
+                Map<String, Object> capabilities = buildCapabilities(caps, version, effectivePolicy.guestAccess());
                 Map<String, Object> paymentHandlers = caps == null
                         ? Map.of()
                         : new LinkedHashMap<>(com.aionn.ucp.application.UcpPaymentHandlers.registry(version,
-                                properties.paymentHandlerEnvironment()));
+                                properties.paymentHandlerEnvironment(), effectivePolicy.mockPaymentHandler()));
 
                 List<Map<String, Object>> signingKeys = signingPort == null ? List.of() : signingPort.publicJwks();
                 profile = BusinessProfileResponse.of(version, services, capabilities, paymentHandlers, signingKeys);
@@ -71,16 +73,23 @@ public class DiscoveryController {
                 return services;
         }
 
-        private static Map<String, Object> buildCapabilities(UcpProperties.Capabilities caps, String version) {
+        private static Map<String, Object> buildCapabilities(UcpProperties.Capabilities caps, String version,
+                        boolean guestAccess) {
                 Map<String, Object> capabilities = new LinkedHashMap<>();
                 if (caps == null) {
                         return capabilities;
                 }
                 if (caps.identityLinking()) {
-                        // config.scopes: user-authenticated scopes obtainable through OAuth identity linking.
+                        // config.scopes lists the scopes that GATE operations behind a user identity
+                        // token. With guest access, carts, checkouts and guest orders are open to
+                        // platforms without a user, so no scope gates them; the scopes stay in the
+                        // OAuth scopes_supported vocabulary as the optional, user-authenticated layer.
                         Map<String, Object> scopes = new LinkedHashMap<>();
-                        for (UcpOAuthScopes.ScopeDefinition def : UcpOAuthScopes.all()) {
-                                scopes.put(def.scope(), Map.of("description", Map.of("plain", def.description())));
+                        if (!guestAccess) {
+                                for (UcpOAuthScopes.ScopeDefinition def : UcpOAuthScopes.all()) {
+                                        scopes.put(def.scope(),
+                                                        Map.of("description", Map.of("plain", def.description())));
+                                }
                         }
                         Map<String, Object> entry = new LinkedHashMap<>();
                         entry.put(KEY_VERSION, version);
@@ -104,6 +113,13 @@ public class DiscoveryController {
                                         + "/specification/payment/extensions/authentication");
                         paymentAuth.put(KEY_SCHEMA, schemaUrl(version, "common/payment_authentication.json"));
                         capabilities.put("dev.ucp.common.payment.authentication", List.of(paymentAuth));
+                        // Shipping destinations and the store's delivery option are negotiated on the
+                        // checkout (fulfillment.methods); every order ships.
+                        Map<String, Object> fulfillment = new LinkedHashMap<>();
+                        fulfillment.put(KEY_VERSION, version);
+                        fulfillment.put("extends", "dev.ucp.shopping.checkout");
+                        fulfillment.put(KEY_SCHEMA, schemaUrl(version, "shopping/fulfillment.json"));
+                        capabilities.put("dev.ucp.shopping.fulfillment", List.of(fulfillment));
                 }
                 if (caps.catalog()) {
                         capabilities.put("dev.ucp.shopping.catalog.search",
@@ -124,8 +140,9 @@ public class DiscoveryController {
                 return List.of(Map.of(KEY_VERSION, version, KEY_SCHEMA, schema));
         }
 
-        private static String schemaUrl(String version, String path) {
-                return UcpProtocolConstants.SCHEMA_PREFIX + path;
+        /** Published schema URL of a UCP-authored entity for the pinned release. */
+        static String schemaUrl(String version, String path) {
+                return "https://ucp.dev/" + version + "/schemas/" + path;
         }
 
         static String mcpEndpoint(String restEndpoint) {
@@ -137,11 +154,16 @@ public class DiscoveryController {
         }
 
         public DiscoveryController(BusinessProfileValidationPort validator) {
-                this(validator, null, null);
+                this(validator, null, null, null);
         }
 
         public DiscoveryController(BusinessProfileValidationPort validator, UcpProperties properties) {
-                this(validator, properties, null);
+                this(validator, properties, null, null);
+        }
+
+        public DiscoveryController(BusinessProfileValidationPort validator, UcpProperties properties,
+                        UcpSigningPort signingPort) {
+                this(validator, properties, signingPort, null);
         }
 
         @GetMapping(value = "/.well-known/ucp", produces = MediaType.APPLICATION_JSON_VALUE)

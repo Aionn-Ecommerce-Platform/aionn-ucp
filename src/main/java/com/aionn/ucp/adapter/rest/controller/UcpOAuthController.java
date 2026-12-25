@@ -97,9 +97,18 @@ public class UcpOAuthController {
     @GetMapping(value = {
             "/.well-known/oauth-protected-resource",
             "/.well-known/oauth-protected-resource/**"}, produces = MediaType.APPLICATION_JSON_VALUE)
-    public Map<String, Object> protectedResourceMetadata() {
+    public Map<String, Object> protectedResourceMetadata(jakarta.servlet.http.HttpServletRequest request) {
+        // RFC 9728 3.3: `resource` is identical to the identifier the metadata URL was built from: the
+        // origin for the root document, origin + path for /.well-known/oauth-protected-resource/<path>.
+        String path = request != null ? request.getRequestURI() : null;
+        String prefix = "/.well-known/oauth-protected-resource";
+        int at = path != null ? path.indexOf(prefix) : -1;
+        String resourcePath = at >= 0 ? path.substring(at + prefix.length()) : "";
+        if (resourcePath.endsWith("/")) {
+            resourcePath = resourcePath.substring(0, resourcePath.length() - 1);
+        }
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("resource", settings.resourceIdentifier());
+        m.put("resource", settings.issuer() + resourcePath);
         m.put("authorization_servers", List.of(settings.issuer()));
         m.put("scopes_supported", UcpOAuthScopes.supported());
         m.put("bearer_methods_supported", List.of("header"));

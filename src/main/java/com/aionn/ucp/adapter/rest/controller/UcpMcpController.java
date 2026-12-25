@@ -73,6 +73,10 @@ public class UcpMcpController {
     private static final String INSTRUCTIONS = String.join(" ",
             "Aionn Commerce UCP MCP server (storefront https://tuantranpro.id.vn).",
             "Authenticate with header X-UCP-Api-Key; the key acts as its owner account.",
+            "Every UCP tool call carries meta: {'ucp-agent': {'profile': '<your platform profile URL>'}};",
+            "cancel_cart, complete_checkout and cancel_checkout also need meta['idempotency-key'] (a new UUID,",
+            "reused only to retry the same call). Existing resources are named by the top-level id argument and",
+            "payloads go under cart, checkout or catalog.",
             "Buyer and shipping details are not stored on the server: pass buyer (first_name, last_name,",
             "email, phone_number) and fulfillment shipping destination in create_checkout arguments;",
             "ask the user if any required receiver detail is missing. Vietnamese addresses need a ward and",
@@ -125,6 +129,18 @@ public class UcpMcpController {
     private final UcpProperties ucpProperties;
 
     private static final String IDEMPOTENCY_HEADER = "Idempotency-Key";
+    /** UCP error registry codes for the MCP binding. */
+    private static final int PROTOCOL_ERROR = -32000;
+    private static final int DISCOVERY_ERROR = -32001;
+    /** Tools that map 1:1 to UCP operations (mcp.openrpc.json); account helpers are Aionn tools. */
+    private static final Set<String> UCP_OPERATION_TOOLS = Set.of(
+            "search_catalog", "lookup_catalog", "get_product",
+            "create_cart", "get_cart", "update_cart", "cancel_cart",
+            "create_checkout", "get_checkout", "update_checkout", "complete_checkout", "cancel_checkout",
+            "get_order");
+    /** Final operations whose meta requires an idempotency key (mcp.openrpc.json). */
+    private static final Set<String> IDEMPOTENCY_KEY_REQUIRED_TOOLS = Set.of(
+            "cancel_cart", "complete_checkout", "cancel_checkout");
     private static final Set<String> MUTATING_TOOL_NAMES = Set.of(
             "create_cart", "update_cart", "cancel_cart",
             "create_checkout", "update_checkout", "complete_checkout", "cancel_checkout");
@@ -165,7 +181,29 @@ public class UcpMcpController {
             return ResponseEntity.status(HttpStatus.ACCEPTED).build();
         }
         Object payload = batch ? responses : responses.get(0);
+        if (!batch) {
+            Integer status = protocolErrorStatus(responses.get(0));
+            if (status != null) {
+                return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).body(payload);
+            }
+        }
         return jsonResponse(payload);
+    }
+
+    /**
+     * UCP maps its protocol errors onto JSON-RPC codes and HTTP statuses (overview, Error Handling):
+     * discovery errors such as a missing platform profile are -32001 with HTTP 400; an idempotency
+     * key reused with a different payload is -32000 with HTTP 409.
+     */
+    private static Integer protocolErrorStatus(Map<String, Object> response) {
+        if (!(response.get("error") instanceof Map<?, ?> error) || !(error.get("code") instanceof Number code)) {
+            return null;
+        }
+        return switch (code.intValue()) {
+            case DISCOVERY_ERROR -> HttpStatus.BAD_REQUEST.value();
+            case PROTOCOL_ERROR -> HttpStatus.CONFLICT.value();
+            default -> null;
+        };
     }
 
     @GetMapping
@@ -253,10 +291,19 @@ public class UcpMcpController {
             throw new JsonRpcException(-32602, "Unknown tool: " + toolName);
         }
         Map<String, Object> arguments = toArguments(params.get("arguments"));
+        if (UCP_OPERATION_TOOLS.contains(toolName)) {
+            // MCP carries the platform profile in meta rather than the UCP-Agent header.
+            request.setAttribute(com.aionn.ucp.application.port.out.UcpPlatformProfilePort.REQUEST_ATTRIBUTE,
+                    requireUcpAgent(arguments));
+        }
         try {
             String userId = callerResolver.resolveUserId(authentication, request);
             authorizeTool(toolName, userId, request);
-            String clientKey = request.getHeader(IDEMPOTENCY_HEADER);
+            String clientKey = idempotencyKey(arguments, request);
+            if (IDEMPOTENCY_KEY_REQUIRED_TOOLS.contains(toolName) && (clientKey == null || clientKey.isBlank())) {
+                return toolError("idempotency_key_required",
+                        "meta[\"idempotency-key\"] is required for " + toolName, "$.meta");
+            }
             if (idempotencyProperties != null && idempotencyProperties.isEnabled()
                     && idempotencyStore != null
                     && clientKey != null && !clientKey.isBlank()
@@ -268,10 +315,13 @@ public class UcpMcpController {
         } catch (OAuthScopeException ex) {
             // OAuth callers get an RFC 6750 / RFC 9728 challenge instead of a 200 tool error.
             throw ex;
+        } catch (JsonRpcException ex) {
+            // Protocol errors (for example an idempotency conflict) are JSON-RPC errors, not results.
+            throw ex;
         } catch (McpToolException ex) {
             return toolError(ex.code, ex.getMessage(), null);
         } catch (UcpProtocolException ex) {
-            return toolError(ex.getErrorCode(), ex.getMessage(), ex.getPath());
+            return toolError(ex.getErrorCode(), ex.getMessage(), ex.getPath(), ex.getSeverity());
         } catch (RuntimeException ex) {
             log.warn("MCP tool {} failed: {}", toolName, ex.getMessage());
             return toolError("internal_error", "Tool execution failed: " + ex.getClass().getSimpleName(), null);
@@ -279,7 +329,7 @@ public class UcpMcpController {
     }
 
     private void authorizeTool(String toolName, String userId, HttpServletRequest request) {
-        if ("complete_checkout".equals(toolName) && userRoleQueryPort != null
+        if ("complete_checkout".equals(toolName) && userRoleQueryPort != null && !isGuestCaller()
                 && (userId == null || !userRoleQueryPort.hasRole(userId, "BUYER"))) {
             throw new McpToolException("buyer_role_required", "Checkout completion requires a buyer account");
         }
@@ -306,6 +356,13 @@ public class UcpMcpController {
                         "Agent credential is missing a required scope: " + String.join(" ", required));
             }
         }
+    }
+
+    /** A credential-less platform admitted by the guest access policy (it places guest orders). */
+    private static boolean isGuestCaller() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        return authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(a -> UcpAgentAuthenticationFilter.ROLE_UCP_GUEST.equals(a.getAuthority()));
     }
 
     private static boolean isOAuthCaller() {
@@ -343,7 +400,7 @@ public class UcpMcpController {
         }
         if (oauthSettings != null) {
             challenge.append(", resource_metadata=\"")
-                    .append(oauthSettings.protectedResourceMetadataUrl()).append('"');
+                    .append(oauthSettings.protectedResourceMetadataUrl("/ucp/mcp")).append('"');
         }
         String version = ucpProperties != null ? ucpProperties.version() : UcpProtocolConstants.VERSION;
         UcpErrorResponse body = UcpErrorResponse.of(version, "insufficient_scope",
@@ -360,30 +417,32 @@ public class UcpMcpController {
     private Object executeTool(String toolName, Map<String, Object> arguments, String userId) {
         return switch (toolName) {
             case "search_catalog" -> catalogService.searchCatalog(
-                    convert(arguments, UcpCatalogSearchRequest.class));
+                    convert(payload(arguments, "catalog"), UcpCatalogSearchRequest.class));
             case "lookup_catalog" -> catalogService.lookupCatalog(
-                    convert(arguments, UcpCatalogLookupRequest.class));
+                    convert(payload(arguments, "catalog"), UcpCatalogLookupRequest.class));
             case "get_product" -> catalogService.getProduct(
-                    convert(arguments, UcpProductDetailRequest.class));
+                    convert(productPayload(arguments), UcpProductDetailRequest.class));
             case "create_cart" -> cartService.createCart(
-                    convert(arguments, UcpCartRequest.class), userId);
-            case "get_cart" -> cartService.getCart(requiredText(arguments, "cart_id"), userId);
-            case "update_cart" -> cartService.updateCart(requiredText(arguments, "cart_id"),
-                    convert(arguments, UcpCartRequest.class), userId);
-            case "cancel_cart" -> cartService.cancelCart(requiredText(arguments, "cart_id"), userId);
+                    convert(payload(arguments, "cart"), UcpCartRequest.class), userId);
+            case "get_cart" -> cartService.getCart(resourceId(arguments, "cart_id"), userId);
+            case "update_cart" -> cartService.updateCart(resourceId(arguments, "cart_id"),
+                    convert(withoutKey(payload(arguments, "cart"), "cart_id"), UcpCartRequest.class), userId);
+            case "cancel_cart" -> cartService.cancelCart(resourceId(arguments, "cart_id"), userId);
             case "create_checkout" -> checkoutService.createCheckout(
-                    convert(arguments, UcpCheckoutRequest.class), userId);
+                    convert(payload(arguments, "checkout"), UcpCheckoutRequest.class), userId);
             case "get_checkout" -> checkoutService.getCheckout(
-                    requiredText(arguments, "checkout_id"), userId);
+                    resourceId(arguments, "checkout_id"), userId);
             case "update_checkout" -> checkoutService.updateCheckout(
-                    requiredText(arguments, "checkout_id"),
-                    convert(arguments, UcpCheckoutRequest.class), userId);
+                    resourceId(arguments, "checkout_id"),
+                    convert(withoutKey(payload(arguments, "checkout"), "checkout_id"), UcpCheckoutRequest.class),
+                    userId);
             case "complete_checkout" -> checkoutService.completeCheckout(
-                    requiredText(arguments, "checkout_id"),
-                    convert(arguments, UcpCheckoutRequest.class), userId);
+                    resourceId(arguments, "checkout_id"),
+                    convert(withoutKey(payload(arguments, "checkout"), "checkout_id"), UcpCheckoutRequest.class),
+                    userId);
             case "cancel_checkout" -> checkoutService.cancelCheckout(
-                    requiredText(arguments, "checkout_id"), userId);
-            case "get_order" -> orderService.getOrder(requiredText(arguments, "order_id"), userId);
+                    resourceId(arguments, "checkout_id"), userId);
+            case "get_order" -> orderService.getOrder(resourceId(arguments, "order_id"), userId);
             case "list_payment_methods" -> accountService.listPaymentMethods(userId);
             case "list_my_vouchers" -> accountService.listVouchers(userId,
                     optionalText(arguments, "status"),
@@ -393,17 +452,38 @@ public class UcpMcpController {
         };
     }
 
+    /** get_product nests {@code id} under {@code catalog}; a legacy flat call puts it at the top. */
+    private static Map<String, Object> productPayload(Map<String, Object> arguments) {
+        if (arguments.get("catalog") instanceof Map<?, ?>) {
+            return payload(arguments, "catalog");
+        }
+        Map<String, Object> flat = new LinkedHashMap<>(arguments);
+        flat.remove("meta");
+        return flat;
+    }
+
+    private static Map<String, Object> withoutKey(Map<String, Object> map, String key) {
+        if (!map.containsKey(key)) {
+            return map;
+        }
+        Map<String, Object> copy = new LinkedHashMap<>(map);
+        copy.remove(key);
+        return copy;
+    }
+
     private Map<String, Object> callMutatingToolIdempotently(String toolName, Map<String, Object> arguments,
             String userId, HttpServletRequest request, String clientKey) {
         String scope = callerScope(userId, request);
+        // Hash a canonical form (map keys sorted at every level) so a retry that only reorders
+        // object members still counts as the same request and replays the stored response.
         String argumentsJson;
         try {
-            argumentsJson = objectMapper.writeValueAsString(arguments);
+            argumentsJson = objectMapper.writeValueAsString(canonicalize(arguments));
         } catch (Exception ex) {
             argumentsJson = String.valueOf(arguments);
         }
         String requestHash = sha256Hex(toolName + "\n" + scope + "\n" + argumentsJson);
-        String redisKey = "mcp:idempotency:" + toolName + ":" + scope + ":" + requestHash + ":" + clientKey;
+        String redisKey = "mcp:idempotency:" + toolName + ":" + scope + ":" + sha256Hex(clientKey);
         Optional<IdempotencyRecord> existing = idempotencyStore.find(redisKey);
         if (existing.isPresent()) {
             return replayStoredToolResponse(existing.get(), requestHash);
@@ -415,8 +495,8 @@ public class UcpMcpController {
             if (raced.isPresent()) {
                 return replayStoredToolResponse(raced.get(), requestHash);
             }
-            throw new McpToolException("idempotency_conflict",
-                    "A request with the same Idempotency-Key is already being processed");
+            throw new JsonRpcException(PROTOCOL_ERROR,
+                    "idempotency_conflict: a request with the same idempotency key is already being processed");
         }
         Map<String, Object> response;
         try {
@@ -440,8 +520,8 @@ public class UcpMcpController {
 
     private Map<String, Object> replayStoredToolResponse(IdempotencyRecord record, String requestHash) {
         if (!requestHash.equals(record.requestHash())) {
-            throw new McpToolException("idempotency_conflict",
-                    "Idempotency-Key was already used with a different request");
+            throw new JsonRpcException(PROTOCOL_ERROR,
+                    "idempotency_conflict: the idempotency key was already used with a different request");
         }
         if (record.isProcessing()) {
             throw new McpToolException("idempotency_in_progress",
@@ -500,20 +580,45 @@ public class UcpMcpController {
         return response;
     }
 
-    private Map<String, Object> toolError(String code, String message, String path) {
-        Map<String, Object> error = new LinkedHashMap<>();
-        error.put("code", code == null || code.isBlank() ? "error" : code);
-        error.put("message", message == null ? "Tool execution failed" : message);
-        if (path != null && !path.isBlank()) {
-            error.put("path", path);
+    /**
+     * A business outcome that failed: a JSON-RPC result whose structuredContent is the UCP error
+     * envelope ({@code ucp.status = "error"} plus messages), as the MCP binding requires.
+     */
+    /** Sorts map keys recursively so equal arguments always serialize to the same text. */
+    private static Object canonicalize(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            java.util.TreeMap<String, Object> sorted = new java.util.TreeMap<>();
+            map.forEach((k, v) -> sorted.put(String.valueOf(k), canonicalize(v)));
+            return sorted;
         }
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("error", error);
+        if (value instanceof List<?> list) {
+            List<Object> out = new ArrayList<>(list.size());
+            for (Object item : list) {
+                out.add(canonicalize(item));
+            }
+            return out;
+        }
+        return value;
+    }
+
+    private Map<String, Object> toolError(String code, String message, String path) {
+        return toolError(code, message, path, UcpMessage.SEVERITY_UNRECOVERABLE);
+    }
+
+    private Map<String, Object> toolError(String code, String message, String path, String severity) {
+        String version = ucpProperties != null ? ucpProperties.version() : UcpProtocolConstants.VERSION;
+        String safeCode = code == null || code.isBlank() ? "error" : code;
+        String safeMessage = message == null ? "Tool execution failed" : message;
+        String safeSeverity = severity == null || severity.isBlank() ? UcpMessage.SEVERITY_UNRECOVERABLE : severity;
+        UcpErrorResponse envelope = path != null && !path.isBlank()
+                ? UcpErrorResponse.of(version, safeCode, safeMessage, safeSeverity, path)
+                : UcpErrorResponse.of(version, safeCode, safeMessage, safeSeverity);
+        Object payload = objectMapper.convertValue(envelope, Object.class);
         String text;
         try {
             text = objectMapper.writeValueAsString(payload);
         } catch (Exception ex) {
-            text = "{\"error\":{\"code\":\"" + error.get("code") + "\"}}";
+            text = "{\"ucp\":{\"status\":\"error\"}}";
         }
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("content", List.of(Map.of("type", "text", "text", text)));
@@ -532,6 +637,56 @@ public class UcpMcpController {
         return objectMapper.convertValue(argumentsNode,
                 new com.fasterxml.jackson.core.type.TypeReference<LinkedHashMap<String, Object>>() {
                 });
+    }
+
+    /**
+     * The operation payload of a tool call. The UCP binding nests it under {@code cart},
+     * {@code checkout} or {@code catalog}; flat arguments from older clients are still accepted.
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> payload(Map<String, Object> arguments, String key) {
+        Object nested = arguments.get(key);
+        if (nested instanceof Map<?, ?> map) {
+            return (Map<String, Object>) map;
+        }
+        Map<String, Object> flat = new LinkedHashMap<>(arguments);
+        flat.remove("meta");
+        flat.remove("id");
+        return flat;
+    }
+
+    /** The target resource id: the binding's top-level {@code id}, or a legacy named id. */
+    private static String resourceId(Map<String, Object> arguments, String legacyKey) {
+        Object id = arguments.get("id");
+        if (id instanceof String text && !text.isBlank()) {
+            return text;
+        }
+        return requiredText(arguments, legacyKey);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> meta(Map<String, Object> arguments) {
+        return arguments.get("meta") instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of();
+    }
+
+    /** {@code meta["ucp-agent"].profile} is required on every UCP operation (discovery error otherwise). */
+    private static String requireUcpAgent(Map<String, Object> arguments) {
+        Object agent = meta(arguments).get("ucp-agent");
+        Object profile = agent instanceof Map<?, ?> map ? map.get("profile") : null;
+        if (!(profile instanceof String text) || text.isBlank()) {
+            throw new JsonRpcException(DISCOVERY_ERROR,
+                    "invalid_profile_url: meta[\"ucp-agent\"].profile is required");
+        }
+        return text.trim();
+    }
+
+    private static String idempotencyKey(Map<String, Object> arguments, HttpServletRequest request) {
+        Object key = meta(arguments).get("idempotency-key");
+        if (key instanceof String text && !text.isBlank()) {
+            return text.trim();
+        }
+        String header = request.getHeader(IDEMPOTENCY_HEADER);
+        return header == null || header.isBlank() ? null : header.trim();
     }
 
     private <T> T convert(Map<String, Object> arguments, Class<T> type) {
@@ -722,7 +877,38 @@ public class UcpMcpController {
         return payment;
     }
 
-    private static List<Map<String, Object>> toolDefinitions() {
+    /**
+     * UCP request metadata carried in tool arguments: {@code ucp-agent.profile} is required on every
+     * operation and {@code idempotency-key} on final operations (mcp.openrpc.json).
+     */
+    private static Map<String, Object> metaSchema(boolean idempotencyKeyRequired) {
+        Map<String, Object> agent = object("Calling platform: {profile: '<platform profile URL>'}",
+                Map.of("profile", stringProp("URL of the calling platform's UCP profile")), List.of("profile"));
+        return object("UCP request metadata",
+                Map.of("ucp-agent", agent,
+                        "idempotency-key", stringProp("Unique key that makes the operation safe to retry")),
+                idempotencyKeyRequired ? List.of("ucp-agent", "idempotency-key") : List.of("ucp-agent"));
+    }
+
+    private static Map<String, Object> ucpSchema(boolean idempotencyKeyRequired, Map<String, Object> properties,
+            List<String> required) {
+        Map<String, Object> all = new LinkedHashMap<>();
+        all.put("meta", metaSchema(idempotencyKeyRequired));
+        all.putAll(properties);
+        List<String> req = new ArrayList<>();
+        req.add("meta");
+        req.addAll(required);
+        return schema(all, req);
+    }
+
+    private static Map<String, Object> object(String description, Map<String, Object> properties,
+            List<String> required) {
+        Map<String, Object> object = schema(properties, required);
+        object.put("description", description);
+        return object;
+    }
+
+    private static Map<String, Object> checkoutFields(boolean create) {
         Map<String, Object> fulfillment = new LinkedHashMap<>();
         fulfillment.put("type", "object");
         fulfillment.put("description",
@@ -735,8 +921,22 @@ public class UcpMcpController {
         context.put("type", "object");
         context.put("description", "Optional context; may include public https webhook_url for order events");
         context.put("properties", Map.of("webhook_url", stringProp("Public https webhook URL")));
+        Map<String, Object> fields = new LinkedHashMap<>();
+        if (create) {
+            fields.put("cart_id", stringProp("Cart id from create_cart (or provide line_items instead)"));
+        }
+        fields.put("line_items", lineItemsSchema());
+        fields.put("buyer", buyerSchema());
+        fields.put("context", context);
+        fields.put("fulfillment", fulfillment);
+        fields.put("discounts", discountsSchema());
+        fields.put("payment", paymentSchema());
+        return fields;
+    }
 
+    private static List<Map<String, Object>> toolDefinitions() {
         List<Map<String, Object>> tools = new ArrayList<>();
+        Map<String, Object> idProp = stringProp("Id of the target resource");
         tools.add(tool("search_catalog",
                 "Search Aionn product catalog. Returns products with variants: option labels, current price in VND,"
                         + " optional list_price/list_price_range (original price before discount) and availability."
@@ -745,73 +945,61 @@ public class UcpMcpController {
                         + " ids, variant ids, SKU ids or raw in_stock codes to the user; show aggregate rating when"
                         + " present but never invent review/comment text. Use ids only as item.id when buying."
                         + " Use get_product for full product details or lookup_catalog for ids.",
-                schema(Map.of(
-                        "query", stringProp("Search keywords, e.g. 'Son đỏ Pure Edition'. Empty returns featured products."),
-                        "filters", prop("object", "Optional filters: categories (string[]), price {min, max} in VND"),
-                        "pagination", prop("object", "Optional pagination: {limit: 1-50, cursor: string}")),
-                        List.of())));
+                ucpSchema(false, Map.of("catalog", object("Search request: a query or filters is required",
+                        Map.of(
+                                "query", stringProp("Search keywords, e.g. 'Son đỏ Pure Edition'."),
+                                "filters", prop("object", "Optional filters: categories (string[]), price {min, max} in VND"),
+                                "pagination", prop("object", "Optional pagination: {limit: 1-50, cursor: string}")),
+                        List.of())), List.of("catalog"))));
         tools.add(tool("lookup_catalog",
                 "Look up products/variants by product or SKU ids.",
-                schema(Map.of("ids", arrayProp("string", "Product or variant SKU ids")), List.of("ids"))));
+                ucpSchema(false, Map.of("catalog", object("Lookup request",
+                        Map.of("ids", arrayProp("string", "Product or variant SKU ids")), List.of("ids"))),
+                        List.of("catalog"))));
         tools.add(tool("get_product",
                 "Get full detail for one product by product id or variant SKU id: description, options, variants with"
                         + " current price and list_price (original price if discounted), media, availability and"
                         + " optional rating aggregate (value, scale_max, count). Present details without printing"
                         + " product id, variant id, SKU id or raw in_stock codes; show rating when present but never"
                         + " invent review/comment text or sold counts.",
-                schema(Map.of(
-                        "id", stringProp("Product id"),
-                        "selected", arrayProp("object", "Selected options [{name, label}]"),
-                        "preferences", arrayProp("string", "Optional preferences")),
-                        List.of("id"))));
+                ucpSchema(false, Map.of("catalog", object("Get-product request",
+                        Map.of(
+                                "id", stringProp("Product id or variant SKU id"),
+                                "selected", arrayProp("object", "Selected options [{name, label}]"),
+                                "preferences", arrayProp("string", "Optional preferences")),
+                        List.of("id"))), List.of("catalog"))));
         tools.add(tool("create_cart",
-                "Create a cart for the authenticated buyer with line items. Returns cart id, totals and discounts.",
-                schema(Map.of(
+                "Create a cart with line items. Returns cart id, totals and discounts.",
+                ucpSchema(false, Map.of("cart", object("Cart to create", Map.of(
                         "line_items", lineItemsSchema(),
                         "buyer", buyerSchema(),
-                        "discounts", discountsSchema()),
-                        List.of("line_items"))));
+                        "discounts", discountsSchema()), List.of("line_items"))), List.of("cart"))));
         tools.add(tool("get_cart",
                 "Get a cart by id.",
-                schema(Map.of("cart_id", stringProp("Cart id (cart_...)")), List.of("cart_id"))));
+                ucpSchema(false, Map.of("id", idProp), List.of("id"))));
         tools.add(tool("update_cart",
                 "Replace cart line items (and optionally buyer/discounts).",
-                schema(Map.of(
-                        "cart_id", stringProp("Cart id (cart_...)"),
+                ucpSchema(false, Map.of("id", idProp, "cart", object("Cart changes (no id)", Map.of(
                         "line_items", lineItemsSchema(),
                         "buyer", buyerSchema(),
-                        "discounts", discountsSchema()),
-                        List.of("cart_id", "line_items"))));
+                        "discounts", discountsSchema()), List.of("line_items"))), List.of("id", "cart"))));
         tools.add(tool("cancel_cart",
-                "Clear/abandon a cart.",
-                schema(Map.of("cart_id", stringProp("Cart id (cart_...)")), List.of("cart_id"))));
+                "Cancel a cart; returns the cart as it was before cancellation.",
+                ucpSchema(true, Map.of("id", idProp), List.of("id"))));
         tools.add(tool("create_checkout",
                 "Create a checkout session from cart_id or explicit line_items. Include buyer, fulfillment"
                         + " shipping destination, optional discounts and context.",
-                schema(Map.of(
-                        "cart_id", stringProp("Cart id from create_cart (or provide line_items instead)"),
-                        "line_items", lineItemsSchema(),
-                        "buyer", buyerSchema(),
-                        "context", context,
-                        "fulfillment", fulfillment,
-                        "discounts", discountsSchema(),
-                        "payment", paymentSchema()),
-                        List.of())));
+                ucpSchema(false, Map.of("checkout", object("Checkout to create", checkoutFields(true), List.of())),
+                        List.of("checkout"))));
         tools.add(tool("get_checkout",
                 "Get checkout session state. For VNPay/3DS complete_in_progress, call this repeatedly to poll;"
                         + " when status becomes completed it contains order.id, and canceled means payment failed.",
-                schema(Map.of("checkout_id", stringProp("Checkout id (chk_...)")), List.of("checkout_id"))));
+                ucpSchema(false, Map.of("id", idProp), List.of("id"))));
         tools.add(tool("update_checkout",
                 "Update checkout session; line_items is required and replaces the current items.",
-                schema(Map.of(
-                        "checkout_id", stringProp("Checkout id (chk_...)"),
-                        "line_items", lineItemsSchema(),
-                        "buyer", buyerSchema(),
-                        "context", context,
-                        "fulfillment", fulfillment,
-                        "discounts", discountsSchema(),
-                        "payment", paymentSchema()),
-                        List.of("checkout_id", "line_items"))));
+                ucpSchema(false, Map.of("id", idProp,
+                        "checkout", object("Checkout changes (no id)", checkoutFields(false), List.of("line_items"))),
+                        List.of("id", "checkout"))));
         tools.add(tool("complete_checkout",
                 "Place the order and pay with the selected instrument. Payment handlers:"
                         + " vnpay {handler_id:'vnpay', type:'bank'} returns status complete_in_progress with"
@@ -822,16 +1010,16 @@ public class UcpMcpController {
                         + " cards without 3DS complete immediately, 3DS returns complete_in_progress with continue_url;"
                         + " cod {handler_id:'cod', type:'cash'} completes immediately."
                         + " Returns HTTP-like protocol error code payment_failed when payment is declined/fails.",
-                schema(Map.of(
-                        "checkout_id", stringProp("Checkout id (chk_...)"),
-                        "payment", paymentSchema()),
-                        List.of("checkout_id", "payment"))));
+                ucpSchema(true, Map.of("id", idProp,
+                        "checkout", object("Completion payload", Map.of("payment", paymentSchema()),
+                                List.of("payment"))),
+                        List.of("id", "checkout"))));
         tools.add(tool("cancel_checkout",
                 "Cancel an incomplete checkout session.",
-                schema(Map.of("checkout_id", stringProp("Checkout id (chk_...)")), List.of("checkout_id"))));
+                ucpSchema(true, Map.of("id", idProp), List.of("id"))));
         tools.add(tool("get_order",
                 "Get an order snapshot by order id (includes permalink_url https://tuantranpro.id.vn/orders/<id>).",
-                schema(Map.of("order_id", stringProp("Order id")), List.of("order_id"))));
+                ucpSchema(false, Map.of("id", idProp), List.of("id"))));
         tools.add(tool("list_payment_methods",
                 "List saved Stripe cards on the authenticated buyer's Aionn account. Call them"
                         + " 'thẻ Stripe đã lưu' in user-facing replies, never just 'thẻ đã lưu' or 'saved card'."

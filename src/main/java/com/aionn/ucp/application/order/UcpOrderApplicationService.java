@@ -77,9 +77,36 @@ public class UcpOrderApplicationService {
                         "error", "$.id"));
 
         verifyOwnership(snapshot.userId(), authenticatedUserId);
+        return buildOrder(orderId, snapshot, null);
+    }
 
+    /**
+     * The order entity sent in order event webhooks: the same snapshot Get Order returns, built for
+     * the platform the order's checkout was completed by (no buyer check; the caller is the
+     * business itself).
+     */
+    public Optional<UcpOrderResponse> orderForEvent(String orderId) {
+        return orderForEvent(orderId, null);
+    }
+
+    /**
+     * @param checkoutIdOverride the checkout being completed when the order is announced before the
+     *                           session carries the order id yet; null to look it up by order id
+     */
+    public Optional<UcpOrderResponse> orderForEvent(String orderId, String checkoutIdOverride) {
+        if (orderId == null || orderId.isBlank()) {
+            return Optional.empty();
+        }
+        return orderSnapshotPort.findOrderById(orderId)
+                .map(snapshot -> buildOrder(orderId, snapshot, checkoutIdOverride));
+    }
+
+    private UcpOrderResponse buildOrder(String orderId, OrderSnapshotQueryPort.OrderSnapshot snapshot,
+            String checkoutIdOverride) {
         Optional<UcpCheckoutSession> session = sessionPort.findByOrderId(orderId);
-        String checkoutId = session.map(UcpCheckoutSession::id).orElse("chk_" + orderId);
+        String checkoutId = checkoutIdOverride != null && !checkoutIdOverride.isBlank()
+                ? checkoutIdOverride
+                : session.map(UcpCheckoutSession::id).orElse("chk_" + orderId);
         UcpPostalAddressDto destination = session.map(s -> mapBuyerAddress(s.buyer()))
                 .orElseGet(this::emptyPostalAddress);
         String shippingMethodLabel = session.map(this::resolveShippingMethodLabel).orElse("Standard Delivery");
@@ -93,7 +120,7 @@ public class UcpOrderApplicationService {
         String permalinkUrl = protocolPolicy.storefrontBaseUrl() + "/orders/" + orderId;
 
         UcpOrderResponse response = new UcpOrderResponse(
-                UcpResponseMetadata.success(UcpProtocolConstants.VERSION),
+                UcpResponseMetadata.success(UcpProtocolConstants.VERSION, "dev.ucp.shopping.order"),
                 snapshot.orderId(),
                 label,
                 checkoutId,

@@ -1,0 +1,20 @@
+{
+  "test_fixtures": {
+    "valid_item": {
+      "sku": "01M9SK000000000000000004e8",
+      "expected_price": 10000.0,
+      "quantity": 1
+    },
+    "valid_discount_code": "MEGA100",
+    "expected_discount_percentage": 10.0,
+    "valid_fixed_discount_code": "FLASH100K",
+    "expected_fixed_discount_reduction": 1000.0
+  },
+  "test_destination": {
+    "street_address": "1 Pho Duc Chinh",
+    "address_locality": "Phuc Xa",
+    "address_region": "Ha Noi",
+    "postal_code": "100000",
+    "address_country": "VN"
+  }
+}

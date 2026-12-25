@@ -68,6 +68,14 @@ public class UcpCatalogApplicationService {
         if (request != null) {
             validateRequestSchema("https://ucp.dev/schemas/requests/catalog-search.json", request);
         }
+        // Search Inputs: a request MUST carry a query, filters or an extension input; context alone
+        // is not a search input.
+        boolean hasQuery = request != null && request.query() != null && !request.query().isBlank();
+        boolean hasFilters = request != null && request.filters() != null;
+        if (!hasQuery && !hasFilters) {
+            throw new UcpProtocolException(400, "invalid_request",
+                    "A catalog search needs a query or filters", "error", "$.query");
+        }
         int limit = protocolPolicy.catalogSearchDefaultLimit();
         int offset = 0;
         if (request != null && request.pagination() != null) {
@@ -105,7 +113,7 @@ public class UcpCatalogApplicationService {
         UcpPaginationResponseDto pagination = new UcpPaginationResponseDto(hasNextPage, nextCursor, page.size());
 
         UcpCatalogSearchResponse response = new UcpCatalogSearchResponse(
-                UcpResponseMetadata.success(version),
+                UcpResponseMetadata.success(version, CAP_SEARCH),
                 products,
                 pagination,
                 null,
@@ -116,6 +124,8 @@ public class UcpCatalogApplicationService {
         return response;
     }
 
+    private static final String CAP_SEARCH = "dev.ucp.shopping.catalog.search";
+    private static final String CAP_LOOKUP = "dev.ucp.shopping.catalog.lookup";
     private static final String CURSOR_PREFIX = "cursor_";
 
     private static String encodeCursor(int offset) {
@@ -162,7 +172,7 @@ public class UcpCatalogApplicationService {
         }
 
         UcpCatalogLookupResponse response = new UcpCatalogLookupResponse(
-                UcpResponseMetadata.success(version),
+                UcpResponseMetadata.success(version, CAP_LOOKUP),
                 products,
                 null,
                 messages,
@@ -183,6 +193,7 @@ public class UcpCatalogApplicationService {
                         "Product or SKU not found: " + request.id(), "error", "$.id"));
 
         UcpProductDto productDto = toProductDto(view, null, false)
+                .map(product -> requestedVariantFirst(product, request.id()))
                 .orElseThrow(() -> new UcpProtocolException(404, "item_not_found",
                         "Product has no purchasable variants: " + request.id(), "error", "$.id"));
 
@@ -205,7 +216,7 @@ public class UcpCatalogApplicationService {
                 selected);
 
         UcpProductDetailResponse response = new UcpProductDetailResponse(
-                UcpResponseMetadata.success(version),
+                UcpResponseMetadata.success(version, CAP_LOOKUP),
                 detailedProduct,
                 null,
                 null,
@@ -213,6 +224,24 @@ public class UcpCatalogApplicationService {
 
         validateSchema(UcpProtocolConstants.GET_PRODUCT_SCHEMA_URI, response);
         return response;
+    }
+
+    /** Get Product by a variant id features that variant: it comes first. */
+    private static UcpProductDto requestedVariantFirst(UcpProductDto product, String requestedId) {
+        List<UcpVariantDto> variants = product.variants();
+        if (variants == null || variants.size() < 2 || requestedId == null
+                || requestedId.equals(variants.get(0).id())) {
+            return product;
+        }
+        List<UcpVariantDto> ordered = new ArrayList<>(variants.size());
+        variants.stream().filter(v -> requestedId.equals(v.id())).forEach(ordered::add);
+        if (ordered.isEmpty()) {
+            return product;
+        }
+        variants.stream().filter(v -> !requestedId.equals(v.id())).forEach(ordered::add);
+        return new UcpProductDto(product.id(), product.title(), product.description(), product.priceRange(),
+                product.listPriceRange(), ordered, product.media(), product.options(), product.categories(),
+                product.rating(), product.tags(), product.handle(), product.url(), product.selected());
     }
 
     private static Map<String, Object> ratingMap(CatalogQueryPort.RatingView rating) {
@@ -288,6 +317,10 @@ public class UcpCatalogApplicationService {
             List<UcpSelectedOptionDto> selectedOptions = extractSelectedOptions(v.attributeValues());
             List<UcpInputCorrelationDto> inputs = determineVariantInputs(view.productId(), v.skuId(), i, requestedIds,
                     isLookup);
+            if (inputs != null && inputs.isEmpty()) {
+                // Lookup: a variant no requested identifier resolves to is not returned.
+                continue;
+            }
 
             UcpPriceDto variantPrice = new UcpPriceDto(priceMinor, currency);
             UcpPriceDto variantListPrice = null;
@@ -333,9 +366,6 @@ public class UcpCatalogApplicationService {
         }
         if (requestedIds.contains(productId)) {
             inputs.add(new UcpInputCorrelationDto(productId, variantIndex == 0 ? MATCH_FEATURED : MATCH_EXACT));
-        }
-        if (inputs.isEmpty()) {
-            inputs.add(new UcpInputCorrelationDto(productId, MATCH_FEATURED));
         }
         return inputs;
     }

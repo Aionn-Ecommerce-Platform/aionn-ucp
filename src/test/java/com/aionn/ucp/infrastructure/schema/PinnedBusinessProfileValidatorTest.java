@@ -36,8 +36,8 @@ class PinnedBusinessProfileValidatorTest {
     @Test
     void validatesProfileWithAuthorityBoundHandlersAndCapabilities() {
         assertThatCode(() -> validator.validate(mapper.valueToTree(authorityProfile(
-                "vn.id.tuantranpro.api.stripe_tokenizer",
-                "https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json",
+                "vn.id.tuantranpro.stripe_tokenizer",
+                "https://tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json",
                 "dev.ucp.shopping.checkout",
                 "https://ucp.dev/schemas/shopping/checkout.json"))))
                 .doesNotThrowAnyException();
@@ -46,7 +46,7 @@ class PinnedBusinessProfileValidatorTest {
     @Test
     void rejectsHandlerWhoseSchemaHostDoesNotMatchNamespace() {
         assertThatThrownBy(() -> validator.validate(mapper.valueToTree(authorityProfile(
-                "vn.id.tuantranpro.api.stripe_tokenizer",
+                "vn.id.tuantranpro.stripe_tokenizer",
                 "https://evil.example/ucp/schemas/stripe-tokenizer.json",
                 "dev.ucp.shopping.checkout",
                 "https://ucp.dev/schemas/shopping/checkout.json"))))
@@ -68,8 +68,8 @@ class PinnedBusinessProfileValidatorTest {
     @Test
     void rejectsHandlerSchemaWithUserInfoEvenWhenHostMatches() {
         assertThatThrownBy(() -> validator.validate(mapper.valueToTree(authorityProfile(
-                "vn.id.tuantranpro.api.stripe_tokenizer",
-                "https://api.tuantranpro.id.vn@evil.example/stripe-tokenizer.json",
+                "vn.id.tuantranpro.stripe_tokenizer",
+                "https://tuantranpro.id.vn@evil.example/stripe-tokenizer.json",
                 "dev.ucp.shopping.checkout",
                 "https://ucp.dev/schemas/shopping/checkout.json"))))
                 .isInstanceOf(IllegalStateException.class)
@@ -79,20 +79,20 @@ class PinnedBusinessProfileValidatorTest {
     @Test
     void rejectsHandlerSpecUrlThatIsNotHttps() {
         BusinessProfileResponse valid = authorityProfile(
-                "vn.id.tuantranpro.api.stripe_tokenizer",
-                "https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json",
+                "vn.id.tuantranpro.stripe_tokenizer",
+                "https://tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json",
                 "dev.ucp.shopping.checkout",
                 "https://ucp.dev/schemas/shopping/checkout.json");
         Map<String, Object> handler = new java.util.LinkedHashMap<>();
         handler.put("id", "stripe_tokenizer");
         handler.put("version", BusinessProfileResponse.PROTOCOL_VERSION);
-        handler.put("spec", "http://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.md");
-        handler.put("schema", "https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json");
+        handler.put("spec", "http://tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.md");
+        handler.put("schema", "https://tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json");
         BusinessProfileResponse profile = BusinessProfileResponse.of(
                 BusinessProfileResponse.PROTOCOL_VERSION,
                 Map.of(),
                 valid.ucp().capabilities(),
-                Map.of("vn.id.tuantranpro.api.stripe_tokenizer", List.of(handler)));
+                Map.of("vn.id.tuantranpro.stripe_tokenizer", List.of(handler)));
 
         assertThatThrownBy(() -> validator.validate(mapper.valueToTree(profile)))
                 .isInstanceOf(IllegalStateException.class)
@@ -102,8 +102,8 @@ class PinnedBusinessProfileValidatorTest {
     @Test
     void rejectsCapabilityWhoseSchemaHostDoesNotMatchNamespace() {
         assertThatThrownBy(() -> validator.validate(mapper.valueToTree(authorityProfile(
-                "vn.id.tuantranpro.api.stripe_tokenizer",
-                "https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json",
+                "vn.id.tuantranpro.stripe_tokenizer",
+                "https://tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json",
                 "dev.ucp.shopping.checkout",
                 "https://evil.example/schemas/checkout.json"))))
                 .isInstanceOf(IllegalStateException.class)
@@ -115,7 +115,7 @@ class PinnedBusinessProfileValidatorTest {
         Map<String, Object> handler = Map.of(
                 "id", "stripe_tokenizer",
                 "version", BusinessProfileResponse.PROTOCOL_VERSION,
-                "spec", "https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.md",
+                "spec", "https://tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.md",
                 "schema", handlerSchema);
         Map<String, Object> capability = Map.of(
                 "version", BusinessProfileResponse.PROTOCOL_VERSION,

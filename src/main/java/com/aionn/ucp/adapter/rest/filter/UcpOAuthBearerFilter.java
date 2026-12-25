@@ -92,7 +92,7 @@ public class UcpOAuthBearerFilter extends OncePerRequestFilter {
 
         Optional<AccessGrant> found = oauthService.authenticate(token);
         if (found.isEmpty()) {
-            writeChallenge(response, HttpStatus.UNAUTHORIZED, "identity_required",
+            writeChallenge(request, response, HttpStatus.UNAUTHORIZED, "identity_required",
                     "The access token is invalid, expired or revoked. Re-run identity linking.",
                     "error=\"invalid_token\", error_description=\"The access token is invalid, expired or revoked\"");
             return;
@@ -104,7 +104,7 @@ public class UcpOAuthBearerFilter extends OncePerRequestFilter {
         if (apiKey != null && !apiKey.isBlank()) {
             String platform = lookupPlatform(apiKey.trim());
             if (platform != null && !platform.equals(grant.platformId())) {
-                writeChallenge(response, HttpStatus.UNAUTHORIZED, "identity_required",
+                writeChallenge(request, response, HttpStatus.UNAUTHORIZED, "identity_required",
                         "The access token was not issued to this platform.",
                         "error=\"invalid_token\", error_description=\"Token was issued to another client\"");
                 return;
@@ -115,7 +115,7 @@ public class UcpOAuthBearerFilter extends OncePerRequestFilter {
         if (!UcpScopePolicy.allows(grant.permissions(), required)) {
             Set<String> scopes = UcpOAuthScopes.scopesGranting(required);
             String scopeParam = scopes.isEmpty() ? "" : ", scope=\"" + String.join(" ", scopes) + "\"";
-            writeChallenge(response, HttpStatus.FORBIDDEN, "insufficient_scope",
+            writeChallenge(request, response, HttpStatus.FORBIDDEN, "insufficient_scope",
                     scopes.isEmpty()
                             ? "This operation is not available to linked platforms."
                             : "This operation requires scopes: " + String.join(", ", scopes),
@@ -144,10 +144,12 @@ public class UcpOAuthBearerFilter extends OncePerRequestFilter {
         return matched;
     }
 
-    private void writeChallenge(HttpServletResponse response, HttpStatus status, String code, String message,
-            String errorParams) throws IOException {
+    private void writeChallenge(HttpServletRequest request, HttpServletResponse response, HttpStatus status,
+            String code, String message, String errorParams) throws IOException {
+        String metadataUrl = settings.protectedResourceMetadataUrl(
+                UcpOAuthSettings.resourcePathFor(pathWithinApplication(request)));
         String challenge = "Bearer realm=\"" + settings.issuer() + "\", " + errorParams
-                + ", resource_metadata=\"" + settings.protectedResourceMetadataUrl() + "\"";
+                + ", resource_metadata=\"" + metadataUrl + "\"";
         String version = properties != null ? properties.version() : UcpProtocolConstants.VERSION;
         UcpErrorResponse body = UcpErrorResponse.of(version, code, message, UcpMessage.SEVERITY_REQUIRES_BUYER_REVIEW);
         response.setStatus(status.value());

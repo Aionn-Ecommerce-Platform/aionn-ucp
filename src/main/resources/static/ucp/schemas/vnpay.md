@@ -1,6 +1,6 @@
 # Aionn VNPay Payment Handler
 
-Handler name: `vn.id.tuantranpro.api.vnpay`
+Handler name: `vn.id.tuantranpro.vnpay`
 
 This payment handler lets a UCP platform or AI agent pay an Aionn checkout
 through VNPay's hosted payment page. No payment credential is collected by the
@@ -9,14 +9,18 @@ platform or sent to Aionn.
 ## Discovery config
 
 The business advertises the handler in `/.well-known/ucp` under
-`ucp.payment_handlers["vn.id.tuantranpro.api.vnpay"]` with:
+`ucp.payment_handlers["vn.id.tuantranpro.vnpay"]` with:
 
 - `id`: `vnpay`
 - `version`: pinned UCP version
 - `spec`: this document
-- `schema`: `https://api.tuantranpro.id.vn/ucp/schemas/vnpay.json`
+- `schema`: `https://tuantranpro.id.vn/ucp/schemas/vnpay.json`
 - `available_instruments`: `[{ "type": "bank" }]`
 - `config`: `{ "provider": "vnpay", "credential_type": "vnpay_redirect", "handler_id": "vnpay" }`
+
+The companion JSON Schema (`schema`, `vnpay.json`) describes the handler
+declaration: its `config` object under `properties.config` and the `instrument`
+object a platform submits under `properties.instrument`.
 
 ## Completion
 
@@ -57,8 +61,9 @@ While the payment is pending, poll Get Checkout
 - `PAID` moves the checkout to `completed` with `order.id` and `permalink_url`.
 - `FAILED` / `CANCELED` moves the checkout to `canceled`; the backend
   `PaymentFailed` flow cancels the order and releases stock and vouchers.
-- Unpaid sessions expire when the VNPay payment expires (15 minutes by default);
-  the pending payment times out and the order is cancelled.
+- Unpaid sessions expire when the VNPay payment expires (15 minutes by default)
+  plus a 5-minute safety grace; after that window the pending payment is marked
+  timed out and the order is cancelled.
 
 See the Stripe 3DS section for the same `complete_in_progress` + `continue_url`
 pattern; VNPay does not emit a `dev.ucp.common.payment.three_ds_challenge`

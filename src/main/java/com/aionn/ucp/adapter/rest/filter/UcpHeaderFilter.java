@@ -4,6 +4,7 @@ import com.aionn.ucp.adapter.rest.dto.response.UcpErrorResponse;
 import com.aionn.ucp.adapter.rest.dto.UcpMessage;
 import com.aionn.ucp.application.UcpProtocolConstants;
 import com.aionn.ucp.application.port.out.UcpMetricsPort;
+import com.aionn.ucp.application.port.out.UcpPlatformProfilePort;
 import com.aionn.ucp.infrastructure.config.UcpProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.FilterChain;
@@ -51,16 +52,23 @@ public class UcpHeaderFilter extends OncePerRequestFilter {
     private final UcpProperties properties;
     private final ObjectMapper objectMapper;
     private final Optional<UcpMetricsPort> metricsPort;
+    private final Optional<UcpPlatformProfilePort> platformProfiles;
 
     public UcpHeaderFilter(UcpProperties properties) {
         this(properties, Optional.empty());
     }
 
-    @Autowired
     public UcpHeaderFilter(UcpProperties properties, Optional<UcpMetricsPort> metricsPort) {
+        this(properties, metricsPort, Optional.empty());
+    }
+
+    @Autowired
+    public UcpHeaderFilter(UcpProperties properties, Optional<UcpMetricsPort> metricsPort,
+            Optional<UcpPlatformProfilePort> platformProfiles) {
         this.properties = properties;
         this.objectMapper = new ObjectMapper();
         this.metricsPort = metricsPort;
+        this.platformProfiles = platformProfiles;
     }
 
     @Override
@@ -93,6 +101,16 @@ public class UcpHeaderFilter extends OncePerRequestFilter {
             if (rawAgent != null) {
                 String sanitizedAgent = sanitizeAgent(rawAgent);
                 request.setAttribute(ATTR_UCP_AGENT, sanitizedAgent);
+                // The platform declares the protocol version it speaks in the profile it names;
+                // refuse, before anything is created, a version newer than this business implements.
+                String unsupported = unsupportedPlatformVersion(request.getMethod(), request.getRequestURI(),
+                        rawAgent);
+                if (unsupported != null) {
+                    writeErrorResponse(response, HttpStatus.UNPROCESSABLE_CONTENT, "version_unsupported",
+                            "The platform profile declares UCP version " + unsupported
+                                    + ", which this business does not support; supported: " + businessVersion());
+                    return;
+                }
             }
 
             // Enforce Content-Type for mutating operations
@@ -118,6 +136,30 @@ public class UcpHeaderFilter extends OncePerRequestFilter {
             }
             MDC.remove(MDC_REQUEST_ID_KEY);
         }
+    }
+
+    private String businessVersion() {
+        return properties != null ? properties.version() : UcpProtocolConstants.VERSION;
+    }
+
+    /**
+     * The version the referenced platform profile declares when it is newer than ours (UCP versions
+     * are dates, so they compare as text); null when compatible or when the profile cannot be read.
+     * An unreadable profile does not block the request: the version check is the only thing taken
+     * from it here.
+     */
+    private String unsupportedPlatformVersion(String method, String path, String rawAgent) {
+        // Only operations that would create or change state are held to the platform's declared
+        // version; read-only and public catalog traffic never causes a profile download.
+        if (platformProfiles.isEmpty() || path == null || !path.startsWith("/ucp/v1/")
+                || !isMutatingMethod(method)) {
+            return null;
+        }
+        return UcpPlatformProfilePort.profileUrl(rawAgent)
+                .flatMap(platformProfiles.get()::fetch)
+                .map(UcpPlatformProfilePort.PlatformProfile::version)
+                .filter(version -> version.compareTo(businessVersion()) > 0)
+                .orElse(null);
     }
 
     private String resolveRequestId(String incoming) {

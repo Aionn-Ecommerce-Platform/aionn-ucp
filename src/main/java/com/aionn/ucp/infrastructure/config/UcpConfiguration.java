@@ -10,7 +10,7 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 @EnableConfigurationProperties({ UcpProperties.class, UcpSessionCleanupProperties.class, UcpServingProperties.class,
         UcpWebhookProperties.class, InternalUcpProperties.class, UcpMetricsProperties.class,
-        UcpOAuthProperties.class, UcpBuyerTokenProperties.class })
+        UcpOAuthProperties.class, UcpBuyerTokenProperties.class, UcpPolicyProperties.class })
 public class UcpConfiguration {
 
     @Bean

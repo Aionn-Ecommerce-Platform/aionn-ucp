@@ -76,6 +76,12 @@ public class Ed25519UcpSigningAdapter implements UcpSigningPort {
 
     @Override
     public Map<String, String> signRequest(String method, String authority, String path, byte[] body) {
+        return signRequest(method, authority, path, body, Map.of());
+    }
+
+    @Override
+    public Map<String, String> signRequest(String method, String authority, String path, byte[] body,
+            Map<String, String> coveredHeaders) {
         if (privateKey == null) {
             return Map.of();
         }
@@ -83,19 +89,28 @@ public class Ed25519UcpSigningAdapter implements UcpSigningPort {
             byte[] payload = body == null ? new byte[0] : body;
             String contentDigest = "sha-256=:" + Base64.getEncoder().encodeToString(
                     MessageDigest.getInstance("SHA-256").digest(payload)) + ":";
-            String signatureParams = "(\"@method\" \"@authority\" \"@path\" \"content-digest\");"
+            StringBuilder components = new StringBuilder("\"@method\" \"@authority\" \"@path\" \"content-digest\"");
+            StringBuilder signatureBase = new StringBuilder()
+                    .append("\"@method\": ").append(method.toUpperCase(Locale.ROOT)).append('\n')
+                    .append("\"@authority\": ").append(authority.toLowerCase(Locale.ROOT)).append('\n')
+                    .append("\"@path\": ").append(path).append('\n')
+                    .append("\"content-digest\": ").append(contentDigest).append('\n');
+            if (coveredHeaders != null) {
+                for (Map.Entry<String, String> header : coveredHeaders.entrySet()) {
+                    String name = header.getKey().toLowerCase(Locale.ROOT);
+                    components.append(" \"").append(name).append('"');
+                    signatureBase.append('"').append(name).append("\": ")
+                            .append(header.getValue() == null ? "" : header.getValue().trim()).append('\n');
+                }
+            }
+            String signatureParams = "(" + components + ");"
                     + "created=" + clock.instant().getEpochSecond()
                     + ";keyid=\"" + keyId + "\";alg=\"ed25519\"";
-            String signatureBase = "\"@method\": " + method.toLowerCase(Locale.ROOT) + "\n"
-                    + "\"@authority\": " + authority + "\n"
-                    + "\"@path\": " + path + "\n"
-                    + "\"content-digest\": " + contentDigest + "\n"
-                    + "\"@signature-params\": " + signatureParams;
+            signatureBase.append("\"@signature-params\": ").append(signatureParams);
             Signature signer = Signature.getInstance(ALG);
             signer.initSign(privateKey);
-            signer.update(signatureBase.getBytes(StandardCharsets.UTF_8));
+            signer.update(signatureBase.toString().getBytes(StandardCharsets.UTF_8));
             String signature = Base64.getEncoder().encodeToString(signer.sign());
-
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("Content-Digest", contentDigest);
             headers.put("Signature-Input", SIGNATURE_LABEL + "=" + signatureParams);

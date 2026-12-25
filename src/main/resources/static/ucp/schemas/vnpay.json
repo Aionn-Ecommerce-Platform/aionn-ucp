@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://api.tuantranpro.id.vn/ucp/schemas/vnpay.json",
+  "$id": "https://tuantranpro.id.vn/ucp/schemas/vnpay.json",
   "title": "Aionn VNPay Payment Handler",
   "description": "Handler configuration and instrument shape for VNPay hosted-page payments.",
   "type": "object",
