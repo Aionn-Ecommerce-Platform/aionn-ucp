@@ -3,6 +3,7 @@ package com.aionn.ucp.infrastructure.webhook;
 import com.aionn.ucp.application.dto.event.UcpOrderEvent;
 import com.aionn.ucp.application.port.out.UcpCheckoutSessionPort;
 import com.aionn.ucp.application.port.out.UcpWebhookEvent;
+import com.aionn.ucp.domain.model.UcpCheckoutSession;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -27,6 +28,7 @@ public class UcpOrderEventListener {
 
     private final UcpCheckoutSessionPort sessionPort;
     private final UcpWebhookDeliveryStore deliveryStore;
+    private final UcpCheckoutWebhookTargetStore targetStore;
     private final UcpOrderWebhookEvents events;
     private final Clock clock;
 
@@ -53,20 +55,30 @@ public class UcpOrderEventListener {
         String eventId = placed ? UcpOrderWebhookEvents.createdEventId(orderId) : event.eventId();
         String eventType = placed ? UcpOrderWebhookEvents.ORDER_CREATED : event.eventType();
         Instant occurredAt = event.occurredAt() != null ? event.occurredAt() : clock.instant();
-        Optional<UcpWebhookEvent> webhook = events.event(eventId, eventType, orderId, occurredAt);
-        if (webhook.isEmpty()) {
-            log.debug("Order '{}' not found; skipping UCP webhook dispatch", orderId);
-            return;
-        }
-        deliveryStore.enqueue(target.get(), webhook.get());
+        // Every delivery carries the current order entity. If the order is not readable yet the
+        // event is not acknowledged: the caller gets an error and retries once the snapshot exists,
+        // instead of the event being accepted and silently lost.
+        UcpWebhookEvent webhook = events.event(eventId, eventType, orderId, occurredAt)
+                .orElseThrow(() -> new IllegalStateException(
+                        "Order snapshot for '" + orderId + "' is not available yet; retry the event"));
+        deliveryStore.enqueue(target.get(), webhook);
     }
 
+    /**
+     * Where the order's events go. The checkout's bound target is authoritative; the first queued
+     * delivery and the checkout context are only fallbacks for checkouts created before targets
+     * were stored or through an older flow.
+     */
     private Optional<String> webhookUrl(String orderId) {
+        Optional<UcpCheckoutSession> session = sessionPort.findByOrderId(orderId);
+        Optional<String> bound = session.flatMap(s -> targetStore.find(s.id()));
+        if (bound.isPresent()) {
+            return bound;
+        }
         Optional<String> known = deliveryStore.findWebhookUrlForOrder(orderId);
         if (known.isPresent()) {
             return known;
         }
-        return sessionPort.findByOrderId(orderId)
-                .map(UcpOrderWebhookEvents::contextWebhookUrl);
+        return session.map(UcpOrderWebhookEvents::contextWebhookUrl);
     }
 }

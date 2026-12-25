@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -40,6 +41,9 @@ class UcpOrderEventListenerTest {
     private UcpWebhookDeliveryStore deliveryStore;
 
     @Mock
+    private UcpCheckoutWebhookTargetStore targetStore;
+
+    @Mock
     private UcpOrderWebhookEvents events;
 
     private UcpOrderEventListener listener;
@@ -48,7 +52,8 @@ class UcpOrderEventListenerTest {
     @BeforeEach
     void setUp() {
         Clock clock = Clock.fixed(now, ZoneId.of("UTC"));
-        listener = new UcpOrderEventListener(sessionPort, deliveryStore, events, clock);
+        listener = new UcpOrderEventListener(sessionPort, deliveryStore, targetStore, events, clock);
+        when(targetStore.find(anyString())).thenReturn(Optional.empty());
         when(deliveryStore.findWebhookUrlForOrder(anyString())).thenReturn(Optional.empty());
         when(events.event(anyString(), anyString(), anyString(), any(Instant.class)))
                 .thenAnswer(inv -> Optional.of(new UcpWebhookEvent(inv.getArgument(0), inv.getArgument(1),
@@ -96,9 +101,24 @@ class UcpOrderEventListenerTest {
     }
 
     @Test
-    void sendsLaterEventsWhereTheOrdersFirstEventWent() {
+    void theCheckoutsBoundTargetIsAuthoritative() {
+        String orderId = "ord_350";
+        String bound = "https://bound.example/orders/events";
+        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, WEBHOOK_URL)));
+        when(targetStore.find("chk_1")).thenReturn(Optional.of(bound));
+        when(deliveryStore.findWebhookUrlForOrder(orderId)).thenReturn(Optional.of("https://stale.example/hook"));
+
+        listener.onEvent(new UcpOrderEvent("evt_35", "order.shipped", orderId, now, Map.of()));
+
+        verify(deliveryStore).enqueue(eq(bound), any(UcpWebhookEvent.class));
+        verify(deliveryStore, never()).findWebhookUrlForOrder(orderId);
+    }
+
+    @Test
+    void sendsLaterEventsWhereTheOrdersFirstEventWentWhenNoTargetIsBound() {
         String orderId = "ord_300";
         String platformUrl = "https://platform.example/orders/events";
+        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, WEBHOOK_URL)));
         when(deliveryStore.findWebhookUrlForOrder(orderId)).thenReturn(Optional.of(platformUrl));
 
         listener.onEvent(new UcpOrderEvent("evt_3", "order.completed", orderId, now, Map.of()));
@@ -131,11 +151,19 @@ class UcpOrderEventListenerTest {
                 .thenReturn(Optional.of(sampleSession("ord_no_webhook", null)));
         listener.onEvent(new UcpOrderEvent("evt_y", "order.completed", "ord_no_webhook", now, Map.of()));
 
-        when(deliveryStore.findWebhookUrlForOrder("ord_gone")).thenReturn(Optional.of(WEBHOOK_URL));
-        when(events.event(eq("evt_z"), anyString(), eq("ord_gone"), any(Instant.class)))
-                .thenReturn(Optional.empty());
-        listener.onEvent(new UcpOrderEvent("evt_z", "order.completed", "ord_gone", now, Map.of()));
+        verify(deliveryStore, never()).enqueue(any(), any());
+    }
 
+    @Test
+    void anUnreadableOrderSnapshotIsNotAcknowledgedSoTheEventCanBeRetried() {
+        String orderId = "ord_late";
+        when(sessionPort.findByOrderId(orderId)).thenReturn(Optional.of(sampleSession(orderId, WEBHOOK_URL)));
+        when(events.event(eq("evt_z"), anyString(), eq(orderId), any(Instant.class))).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> listener.onEvent(
+                new UcpOrderEvent("evt_z", "order.completed", orderId, now, Map.of())))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(orderId);
         verify(deliveryStore, never()).enqueue(any(), any());
     }
 }

@@ -77,7 +77,7 @@ public class UcpOrderApplicationService {
                         "error", "$.id"));
 
         verifyOwnership(snapshot.userId(), authenticatedUserId);
-        return buildOrder(orderId, snapshot);
+        return buildOrder(orderId, snapshot, null);
     }
 
     /**
@@ -86,15 +86,27 @@ public class UcpOrderApplicationService {
      * business itself).
      */
     public Optional<UcpOrderResponse> orderForEvent(String orderId) {
+        return orderForEvent(orderId, null);
+    }
+
+    /**
+     * @param checkoutIdOverride the checkout being completed when the order is announced before the
+     *                           session carries the order id yet; null to look it up by order id
+     */
+    public Optional<UcpOrderResponse> orderForEvent(String orderId, String checkoutIdOverride) {
         if (orderId == null || orderId.isBlank()) {
             return Optional.empty();
         }
-        return orderSnapshotPort.findOrderById(orderId).map(snapshot -> buildOrder(orderId, snapshot));
+        return orderSnapshotPort.findOrderById(orderId)
+                .map(snapshot -> buildOrder(orderId, snapshot, checkoutIdOverride));
     }
 
-    private UcpOrderResponse buildOrder(String orderId, OrderSnapshotQueryPort.OrderSnapshot snapshot) {
+    private UcpOrderResponse buildOrder(String orderId, OrderSnapshotQueryPort.OrderSnapshot snapshot,
+            String checkoutIdOverride) {
         Optional<UcpCheckoutSession> session = sessionPort.findByOrderId(orderId);
-        String checkoutId = session.map(UcpCheckoutSession::id).orElse("chk_" + orderId);
+        String checkoutId = checkoutIdOverride != null && !checkoutIdOverride.isBlank()
+                ? checkoutIdOverride
+                : session.map(UcpCheckoutSession::id).orElse("chk_" + orderId);
         UcpPostalAddressDto destination = session.map(s -> mapBuyerAddress(s.buyer()))
                 .orElseGet(this::emptyPostalAddress);
         String shippingMethodLabel = session.map(this::resolveShippingMethodLabel).orElse("Standard Delivery");

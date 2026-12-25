@@ -8,6 +8,8 @@ param(
     [string]$HostFromServer = 'host.docker.internal'
 )
 # Runs the official UCP conformance suite (cloned at ..\..\ucp-conformance) against this adapter.
+# A relative -Out is resolved against the caller's directory, before the suite directory is entered.
+if (-not [System.IO.Path]::IsPathRooted($Out)) { $Out = Join-Path (Get-Location).Path $Out }
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $suiteDir = Join-Path $here '..\..\ucp-conformance' | Resolve-Path
 $env:PYTHONIOENCODING = 'utf-8'

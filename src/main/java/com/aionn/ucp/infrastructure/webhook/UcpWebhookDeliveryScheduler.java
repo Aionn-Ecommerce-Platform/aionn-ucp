@@ -34,8 +34,18 @@ public class UcpWebhookDeliveryScheduler {
         }
     }
 
-    /** Delivers one queued event right away (for instance the order-created event). */
+    // How long an immediate attempt owns the row before the poller may take over if it never finishes.
+    private static final Duration IMMEDIATE_LEASE = Duration.ofMinutes(2);
+
+    /**
+     * Delivers one queued event right away (for instance the order-created event). Only one sender
+     * owns a row: the attempt first takes the row's lease, so the poller cannot pick the same event
+     * while this delivery is in flight.
+     */
     public void deliverNow(String deliveryId) {
+        if (!store.claimForImmediateDelivery(deliveryId, IMMEDIATE_LEASE)) {
+            return;
+        }
         store.findPendingById(deliveryId).ifPresent(this::deliver);
     }
 

@@ -32,7 +32,13 @@ class UcpOrderWebhookEvents {
     }
 
     Optional<UcpWebhookEvent> event(String eventId, String eventType, String orderId, Instant occurredAt) {
-        return orderService.orderForEvent(orderId)
+        return event(eventId, eventType, orderId, occurredAt, null);
+    }
+
+    /** @param checkoutIdOverride the checkout id when the session does not carry the order id yet */
+    Optional<UcpWebhookEvent> event(String eventId, String eventType, String orderId, Instant occurredAt,
+            String checkoutIdOverride) {
+        return orderService.orderForEvent(orderId, checkoutIdOverride)
                 .map(order -> objectMapper.convertValue(order, MAP))
                 .map(order -> new UcpWebhookEvent(eventId, eventType, orderId, occurredAt, order));
     }

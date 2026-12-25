@@ -20,6 +20,11 @@ public final class UcpPaymentHandlers {
     public static final String COD_SPEC_URL = "https://tuantranpro.id.vn/ucp/schemas/cod.md";
     public static final String COD_SCHEMA_URL = "https://tuantranpro.id.vn/ucp/schemas/cod.json";
     /** UCP sample mock handler used by the official conformance suite (never charges). */
+    // Handler keys advertised before the documents moved to the storefront domain. Platforms may
+    // still submit them from a cached discovery profile, so they keep being accepted.
+    public static final String LEGACY_STRIPE_HANDLER_KEY = "vn.id.tuantranpro.api.stripe_tokenizer";
+    public static final String LEGACY_VNPAY_HANDLER_KEY = "vn.id.tuantranpro.api.vnpay";
+    public static final String LEGACY_COD_HANDLER_KEY = "vn.id.tuantranpro.api.cod";
     public static final String MOCK_HANDLER_KEY = "dev.mock.payment_handler";
     public static final String MOCK_HANDLER_ID = "mock_payment_handler";
     public static final String MOCK_SUCCESS_TOKEN = "success_token";
@@ -54,15 +59,18 @@ public final class UcpPaymentHandlers {
     }
 
     public static boolean isStripeHandler(String handlerId) {
-        return STRIPE_HANDLER_ID.equals(handlerId) || STRIPE_HANDLER_KEY.equals(handlerId);
+        return STRIPE_HANDLER_ID.equals(handlerId) || STRIPE_HANDLER_KEY.equals(handlerId)
+                || LEGACY_STRIPE_HANDLER_KEY.equals(handlerId);
     }
 
     public static boolean isVnpayHandler(String handlerId) {
-        return VNPAY_HANDLER_ID.equals(handlerId) || VNPAY_HANDLER_KEY.equals(handlerId);
+        return VNPAY_HANDLER_ID.equals(handlerId) || VNPAY_HANDLER_KEY.equals(handlerId)
+                || LEGACY_VNPAY_HANDLER_KEY.equals(handlerId);
     }
 
     public static boolean isCodHandler(String handlerId) {
-        return COD_HANDLER_ID.equals(handlerId) || COD_HANDLER_KEY.equals(handlerId);
+        return COD_HANDLER_ID.equals(handlerId) || COD_HANDLER_KEY.equals(handlerId)
+                || LEGACY_COD_HANDLER_KEY.equals(handlerId);
     }
 
     public static Map<String, Object> stripeHandler(String version, String environment) {

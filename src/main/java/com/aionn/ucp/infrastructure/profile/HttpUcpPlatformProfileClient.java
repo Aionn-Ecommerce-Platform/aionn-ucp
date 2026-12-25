@@ -14,15 +14,20 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import java.net.http.HttpClient;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 /**
  * Fetches platform profiles over HTTP with short timeouts, a size cap and the outbound URL guard,
  * and caches them (successes for five minutes, failures for thirty seconds) so a platform's
- * requests do not each pay for a profile download.
+ * requests do not each pay for a profile download. Redirects are never followed (a redirect could
+ * lead past the URL guard to an internal address), and the number of new downloads per minute is
+ * capped so public traffic naming fresh profile URLs cannot use the adapter to fan out requests.
  */
 @Slf4j
 @Component
@@ -33,12 +38,15 @@ public class HttpUcpPlatformProfileClient implements UcpPlatformProfilePort {
     private static final int MAX_CACHE_ENTRIES = 512;
     private static final Duration TTL_FOUND = Duration.ofMinutes(5);
     private static final Duration TTL_MISSING = Duration.ofSeconds(30);
+    static final int MAX_NEW_LOADS_PER_MINUTE = 120;
 
     private final RestClient restClient;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final boolean allowPrivateHosts;
     private final Clock clock;
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+    private final AtomicLong loadWindowStart = new AtomicLong();
+    private final AtomicInteger loadsInWindow = new AtomicInteger();
 
     private record Cached(Optional<PlatformProfile> profile, Instant expiresAt) {
     }
@@ -56,8 +64,11 @@ public class HttpUcpPlatformProfileClient implements UcpPlatformProfilePort {
     }
 
     private static RestClient buildClient() {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(2));
+        HttpClient httpClient = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .connectTimeout(Duration.ofSeconds(2))
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
         factory.setReadTimeout(Duration.ofSeconds(3));
         return RestClient.builder().requestFactory(factory).build();
     }
@@ -72,12 +83,26 @@ public class HttpUcpPlatformProfileClient implements UcpPlatformProfilePort {
         if (cached != null && cached.expiresAt().isAfter(now)) {
             return cached.profile();
         }
+        if (!allowNewLoad(now)) {
+            log.debug("Platform profile download budget exhausted for this minute; skipping {}", profileUrl);
+            return Optional.empty();
+        }
         Optional<PlatformProfile> profile = load(profileUrl);
         if (cache.size() >= MAX_CACHE_ENTRIES) {
             cache.clear();
         }
         cache.put(profileUrl, new Cached(profile, now.plus(profile.isPresent() ? TTL_FOUND : TTL_MISSING)));
         return profile;
+    }
+
+    /** Fixed-window cap on profile downloads; cached profiles are still served while it is spent. */
+    private synchronized boolean allowNewLoad(Instant now) {
+        long windowStart = loadWindowStart.get();
+        if (now.getEpochSecond() - windowStart >= 60) {
+            loadWindowStart.set(now.getEpochSecond());
+            loadsInWindow.set(0);
+        }
+        return loadsInWindow.incrementAndGet() <= MAX_NEW_LOADS_PER_MINUTE;
     }
 
     private Optional<PlatformProfile> load(String profileUrl) {

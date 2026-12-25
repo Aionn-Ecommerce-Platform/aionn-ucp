@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
@@ -89,11 +90,25 @@ public class UcpWebhookDeliveryStore {
                 limit);
     }
 
+    /**
+     * Takes the immediate-delivery lease on a row that is still pending and not yet due for the
+     * poller: pushes its next attempt out by the lease so the poller leaves it alone while this
+     * sender works. Returns false when the row is not pending or the poller already owns it.
+     */
+    public boolean claimForImmediateDelivery(String deliveryId, Duration lease) {
+        return jdbcTemplate.update("""
+                UPDATE ucp_webhook_deliveries
+                   SET next_attempt_at = NOW() + (? * INTERVAL '1 millisecond'), updated_at = NOW()
+                 WHERE delivery_id = ? AND status = 'PENDING' AND next_attempt_at > NOW()
+                """, Math.max(0L, lease.toMillis()), deliveryId) > 0;
+    }
+
+    // Terminal state is monotonic: a late or stale failure can never undo DELIVERED or DEAD.
     public void markDelivered(String deliveryId) {
         jdbcTemplate.update("""
                 UPDATE ucp_webhook_deliveries
                    SET status = 'DELIVERED', updated_at = NOW(), last_error = NULL
-                 WHERE delivery_id = ?
+                 WHERE delivery_id = ? AND status = 'PENDING'
                 """, deliveryId);
     }
 
@@ -101,7 +116,7 @@ public class UcpWebhookDeliveryStore {
         jdbcTemplate.update("""
                 UPDATE ucp_webhook_deliveries
                    SET status = ?, attempts = ?, next_attempt_at = ?, last_error = ?, updated_at = NOW()
-                 WHERE delivery_id = ?
+                 WHERE delivery_id = ? AND status = 'PENDING'
                 """,
                 dead ? "DEAD" : "PENDING",
                 attempts,

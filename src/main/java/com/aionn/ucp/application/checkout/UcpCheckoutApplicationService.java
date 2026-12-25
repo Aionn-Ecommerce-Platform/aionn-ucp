@@ -110,6 +110,12 @@ public class UcpCheckoutApplicationService {
             orderCreatedNotifier.orderCreated(completed);
         }
     }
+
+    private void bindWebhookTarget(UcpCheckoutSession session) {
+        if (orderCreatedNotifier != null && session != null) {
+            orderCreatedNotifier.bindWebhookTarget(session);
+        }
+    }
     private final ObjectMapper objectMapper = new ObjectMapper();
     private static final int STRIPE_COUNT = 256;
     private static final int MAX_LINE_ITEMS = 100;
@@ -252,15 +258,19 @@ public class UcpCheckoutApplicationService {
                     SEVERITY_ERROR, PATH_CART_ID);
         }
 
+        // Cart quantities obey the same per-item limit as direct line items.
+        List<UcpMessage> adjustments = new ArrayList<>();
+        Map<String, Integer> items = clampQuantities(cart.items(), adjustments);
+
         synchronized (getCartLock(cartId)) {
             // Reuse an incomplete session for the same cart to avoid conflicting sessions.
             Optional<UcpCheckoutSession> existingSession = sessionPort.findIncompleteByCartId(cartId);
             if (existingSession.isPresent() && !existingSession.get().isExpired(now)) {
                 UcpCheckoutSession session = existingSession.get();
                 verifyOwnership(session.userId(), authenticatedUserId, PATH_CART_ID);
-                ValidatedPricing validated = validateItemsAndDeterminePricing(cart.items());
+                ValidatedPricing validated = validateItemsAndDeterminePricing(items);
                 List<String> voucherCodes = resolveDiscountCodes(request, cart.voucherCodes());
-                UcpCheckoutSession updated = session.withUpdatedItems(cart.items(), request.buyer(), request.context(),
+                UcpCheckoutSession updated = session.withUpdatedItems(items, request.buyer(), request.context(),
                         validated.currency(), now, validated.priceSnapshot(),
                         UcpPaymentSanitizer.sanitize(request.payment()), request.fulfillment(),
                         voucherCodes);
@@ -270,12 +280,13 @@ public class UcpCheckoutApplicationService {
                     throw new UcpProtocolException(409, "conflict",
                             "Checkout session was modified concurrently", SEVERITY_ERROR, PATH_CART_ID);
                 }
-                UcpCheckoutResponse response = buildCheckoutResponse(updated);
+                bindWebhookTarget(updated);
+                UcpCheckoutResponse response = buildCheckoutResponse(updated, adjustments);
                 validateResponseSchema(response);
                 return response;
             }
 
-            ValidatedPricing validated = validateItemsAndDeterminePricing(cart.items());
+            ValidatedPricing validated = validateItemsAndDeterminePricing(items);
             String checkoutId = "chk_" + IdGenerator.ulid();
             Instant expiresAt = now.plus(protocolPolicy.checkoutTtl());
             List<String> voucherCodes = resolveDiscountCodes(request, cart.voucherCodes());
@@ -286,7 +297,7 @@ public class UcpCheckoutApplicationService {
                     cartId,
                     "incomplete",
                     validated.currency(),
-                    cart.items(),
+                    items,
                     request.buyer(),
                     request.context(),
                     null,
@@ -300,7 +311,8 @@ public class UcpCheckoutApplicationService {
                     1L));
 
             sessionPort.save(session);
-            UcpCheckoutResponse response = buildCheckoutResponse(session);
+            bindWebhookTarget(session);
+            UcpCheckoutResponse response = buildCheckoutResponse(session, adjustments);
             validateResponseSchema(response);
             return response;
         }
@@ -315,7 +327,6 @@ public class UcpCheckoutApplicationService {
         List<UcpMessage> adjustments = new ArrayList<>();
         Map<String, Integer> items = clampQuantities(extractSkuQuantities(request.lineItems()), adjustments);
         ValidatedPricing validated = validateItemsAndDeterminePricing(items);
-
         String checkoutId = "chk_" + IdGenerator.ulid();
         Instant expiresAt = now.plus(protocolPolicy.checkoutTtl());
 
@@ -339,6 +350,7 @@ public class UcpCheckoutApplicationService {
                 1L));
 
         sessionPort.save(session);
+        bindWebhookTarget(session);
         UcpCheckoutResponse response = buildCheckoutResponse(session, adjustments);
         validateResponseSchema(response);
         return response;
@@ -640,6 +652,9 @@ public class UcpCheckoutApplicationService {
             }
 
             UcpCheckoutSession completed = completing.withCompleted(placedOrder.orderId(), now, completedPriceSnapshot);
+            // Queue the order-created webhook before the completed state is saved: if queueing fails
+            // nothing is marked completed and the caller can retry, and once queued the poller owns it.
+            announceOrderCreated(completed);
             boolean saved = sessionPort.updateIfMatches(completed, completing.version(), completing.status());
             if (!saved) {
                 // CAS failed: associate the placed order with the latest session and complete it.
@@ -653,13 +668,11 @@ public class UcpCheckoutApplicationService {
                         .map(s -> s.withCompleted(placedOrder.orderId(), now, completedPriceSnapshot))
                         .orElse(completed);
                 sessionPort.save(recovered);
-                announceOrderCreated(recovered);
                 UcpCheckoutResponse response = buildCheckoutResponse(recovered);
                 validateResponseSchema(response);
                 return response;
             }
 
-            announceOrderCreated(completed);
             UcpCheckoutResponse response = buildCheckoutResponse(completed);
             validateResponseSchema(response);
             return response;
@@ -1319,7 +1332,6 @@ public class UcpCheckoutApplicationService {
             return requested;
         }
         List<String> lineIds = lines.stream().map(UcpLineItemResponse::id).toList();
-        boolean shippable = isShippable(session);
         long fee = quote == null ? 0L : quote.shippingMinor();
         List<Map<String, Object>> outMethods = new ArrayList<>();
         int methodIndex = 1;
@@ -1331,7 +1343,9 @@ public class UcpCheckoutApplicationService {
             method.putIfAbsent("id", "method_" + methodIndex++);
             method.putIfAbsent("type", "shipping");
             method.put("line_item_ids", lineIds);
-            if ("shipping".equals(method.get("type")) && shippable && method.get("selected_destination_id") != null) {
+            // Eligibility is judged on this method's own destination, not on another method's.
+            if ("shipping".equals(method.get("type")) && method.get("selected_destination_id") != null
+                    && isShippableMethod(method)) {
                 Map<String, Object> option = new LinkedHashMap<>();
                 option.put("id", STANDARD_OPTION_ID);
                 option.put("title", STANDARD_OPTION_TITLE);
@@ -1354,10 +1368,17 @@ public class UcpCheckoutApplicationService {
         return out;
     }
 
-    /** The store ships within Vietnam to destinations that resolve to administrative codes. */
-    private boolean isShippable(UcpCheckoutSession session) {
+    /**
+     * The store ships within Vietnam to a method's destination when it resolves to administrative
+     * codes. Evaluated per method so one method's destination never makes another method shippable.
+     */
+    private boolean isShippableMethod(Map<String, Object> method) {
         try {
-            OrderPlacementPort.PlaceCommand.ShippingAddress address = resolveShippingAddress(session);
+            Map<String, Object> destination = pickDestination(method);
+            if (destination == null) {
+                return false;
+            }
+            OrderPlacementPort.PlaceCommand.ShippingAddress address = toShippingAddress(destination);
             return address != null && isVietnam(address.countryCode())
                     && address.provinceCode() != null && address.wardCode() != null;
         } catch (RuntimeException ex) {
@@ -1402,8 +1423,8 @@ public class UcpCheckoutApplicationService {
         if (paid) {
             UcpCheckoutSession completed = session.withCompleted(
                     session.orderId(), now, session.priceSnapshot());
+            announceOrderCreated(completed);
             if (sessionPort.updateIfMatches(completed, session.version(), session.status())) {
-                announceOrderCreated(completed);
                 return completed;
             }
             return sessionPort.findById(session.id()).orElse(completed);

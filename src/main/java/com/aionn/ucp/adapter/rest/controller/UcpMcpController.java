@@ -321,7 +321,7 @@ public class UcpMcpController {
         } catch (McpToolException ex) {
             return toolError(ex.code, ex.getMessage(), null);
         } catch (UcpProtocolException ex) {
-            return toolError(ex.getErrorCode(), ex.getMessage(), ex.getPath());
+            return toolError(ex.getErrorCode(), ex.getMessage(), ex.getPath(), ex.getSeverity());
         } catch (RuntimeException ex) {
             log.warn("MCP tool {} failed: {}", toolName, ex.getMessage());
             return toolError("internal_error", "Tool execution failed: " + ex.getClass().getSimpleName(), null);
@@ -474,9 +474,11 @@ public class UcpMcpController {
     private Map<String, Object> callMutatingToolIdempotently(String toolName, Map<String, Object> arguments,
             String userId, HttpServletRequest request, String clientKey) {
         String scope = callerScope(userId, request);
+        // Hash a canonical form (map keys sorted at every level) so a retry that only reorders
+        // object members still counts as the same request and replays the stored response.
         String argumentsJson;
         try {
-            argumentsJson = objectMapper.writeValueAsString(arguments);
+            argumentsJson = objectMapper.writeValueAsString(canonicalize(arguments));
         } catch (Exception ex) {
             argumentsJson = String.valueOf(arguments);
         }
@@ -582,13 +584,35 @@ public class UcpMcpController {
      * A business outcome that failed: a JSON-RPC result whose structuredContent is the UCP error
      * envelope ({@code ucp.status = "error"} plus messages), as the MCP binding requires.
      */
+    /** Sorts map keys recursively so equal arguments always serialize to the same text. */
+    private static Object canonicalize(Object value) {
+        if (value instanceof Map<?, ?> map) {
+            java.util.TreeMap<String, Object> sorted = new java.util.TreeMap<>();
+            map.forEach((k, v) -> sorted.put(String.valueOf(k), canonicalize(v)));
+            return sorted;
+        }
+        if (value instanceof List<?> list) {
+            List<Object> out = new ArrayList<>(list.size());
+            for (Object item : list) {
+                out.add(canonicalize(item));
+            }
+            return out;
+        }
+        return value;
+    }
+
     private Map<String, Object> toolError(String code, String message, String path) {
+        return toolError(code, message, path, UcpMessage.SEVERITY_UNRECOVERABLE);
+    }
+
+    private Map<String, Object> toolError(String code, String message, String path, String severity) {
         String version = ucpProperties != null ? ucpProperties.version() : UcpProtocolConstants.VERSION;
         String safeCode = code == null || code.isBlank() ? "error" : code;
         String safeMessage = message == null ? "Tool execution failed" : message;
+        String safeSeverity = severity == null || severity.isBlank() ? UcpMessage.SEVERITY_UNRECOVERABLE : severity;
         UcpErrorResponse envelope = path != null && !path.isBlank()
-                ? UcpErrorResponse.of(version, safeCode, safeMessage, UcpMessage.SEVERITY_UNRECOVERABLE, path)
-                : UcpErrorResponse.of(version, safeCode, safeMessage, UcpMessage.SEVERITY_UNRECOVERABLE);
+                ? UcpErrorResponse.of(version, safeCode, safeMessage, safeSeverity, path)
+                : UcpErrorResponse.of(version, safeCode, safeMessage, safeSeverity);
         Object payload = objectMapper.convertValue(envelope, Object.class);
         String text;
         try {

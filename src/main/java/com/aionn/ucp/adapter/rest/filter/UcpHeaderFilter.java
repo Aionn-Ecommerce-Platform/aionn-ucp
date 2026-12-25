@@ -103,7 +103,8 @@ public class UcpHeaderFilter extends OncePerRequestFilter {
                 request.setAttribute(ATTR_UCP_AGENT, sanitizedAgent);
                 // The platform declares the protocol version it speaks in the profile it names;
                 // refuse, before anything is created, a version newer than this business implements.
-                String unsupported = unsupportedPlatformVersion(request.getRequestURI(), rawAgent);
+                String unsupported = unsupportedPlatformVersion(request.getMethod(), request.getRequestURI(),
+                        rawAgent);
                 if (unsupported != null) {
                     writeErrorResponse(response, HttpStatus.UNPROCESSABLE_CONTENT, "version_unsupported",
                             "The platform profile declares UCP version " + unsupported
@@ -147,8 +148,11 @@ public class UcpHeaderFilter extends OncePerRequestFilter {
      * An unreadable profile does not block the request: the version check is the only thing taken
      * from it here.
      */
-    private String unsupportedPlatformVersion(String path, String rawAgent) {
-        if (platformProfiles.isEmpty() || path == null || !path.startsWith("/ucp/v1/")) {
+    private String unsupportedPlatformVersion(String method, String path, String rawAgent) {
+        // Only operations that would create or change state are held to the platform's declared
+        // version; read-only and public catalog traffic never causes a profile download.
+        if (platformProfiles.isEmpty() || path == null || !path.startsWith("/ucp/v1/")
+                || !isMutatingMethod(method)) {
             return null;
         }
         return UcpPlatformProfilePort.profileUrl(rawAgent)
