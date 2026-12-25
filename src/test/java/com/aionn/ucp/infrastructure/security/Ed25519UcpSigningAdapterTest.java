@@ -56,7 +56,8 @@ class Ed25519UcpSigningAdapterTest {
         String kid = params.replaceAll(".*keyid=\\\"([^\\\"]+)\\\".*", "$1");
         // The created parameter comes from the injected clock, not wall time.
         assertThat(created).isEqualTo(String.valueOf(CLOCK.instant().getEpochSecond()));
-        String base = "\"@method\": post\n"
+        // RFC 9421 section 2.2.1: @method is the method as sent, upper case.
+        String base = "\"@method\": POST\n"
                 + "\"@authority\": hooks.example\n"
                 + "\"@path\": /events\n"
                 + "\"content-digest\": " + digest + "\n"

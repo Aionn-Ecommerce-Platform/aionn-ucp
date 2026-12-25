@@ -44,8 +44,8 @@ A payment handler is a specification that connects platform, business, and any
 handler-specific participant; it is not one universal Aionn-to-PSP API. The
 adapter advertises three authority-bound handlers:
 
-- **Stripe saved card** (`vn.id.tuantranpro.api.stripe_tokenizer`, schema
-  at `https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json`).
+- **Stripe saved card** (`vn.id.tuantranpro.stripe_tokenizer`, schema
+  at `https://tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json`).
   Buyers save cards on their Aionn account through the storefront; platforms or
   agents select one through the UCP account/MCP tool `list_payment_methods` and
   submit its saved payment method id in `payment.instruments[].credential`.
@@ -53,15 +53,15 @@ adapter advertises three authority-bound handlers:
   the saved method id once to ordering-service's internal UCP API
   (`POST /internal/ucp/payments/initiate-saved`), and never stores or echoes the
   credential. Raw card numbers and Stripe `pm_...` tokens are rejected.
-- **VNPay hosted page** (`vn.id.tuantranpro.api.vnpay`, schema at
-  `https://api.tuantranpro.id.vn/ucp/schemas/vnpay.json`). The platform submits a
+- **VNPay hosted page** (`vn.id.tuantranpro.vnpay`, schema at
+  `https://tuantranpro.id.vn/ucp/schemas/vnpay.json`). The platform submits a
   selected instrument with `handler_id: "vnpay"` and `type: "bank"`; no
   credential is required. The adapter places the order through ordering-service
   with `paymentMethodId=vnpay` and starts a VNPay payment through
   `POST /internal/ucp/payments/initiate-redirect`, returning
   `complete_in_progress` with the signed VNPay URL in `continue_url`.
-- **Cash on Delivery** (`vn.id.tuantranpro.api.cod`, schema at
-  `https://api.tuantranpro.id.vn/ucp/schemas/cod.json`). The platform submits a
+- **Cash on Delivery** (`vn.id.tuantranpro.cod`, schema at
+  `https://tuantranpro.id.vn/ucp/schemas/cod.json`). The platform submits a
   selected instrument with `handler_id: "cod"` and `type: "cash"`; no
   credential is required and the adapter places the order through
   ordering-service with `paymentMethodId=cod`.
@@ -309,7 +309,7 @@ During `complete`, UCP inspects the `payment.instruments` list (preferring
 `selected=true`, otherwise the first entry) and accepts only handler IDs
 advertised in discovery:
 
-- **Stripe saved card** (`stripe_tokenizer` / `vn.id.tuantranpro.api.stripe_tokenizer`)
+- **Stripe saved card** (`stripe_tokenizer` / `vn.id.tuantranpro.stripe_tokenizer`)
   validates `credential.id` as a verified card owned by the authenticated buyer
   (listed via `list_payment_methods`), places the headless order with the
   handler ID as `paymentMethodId`, then calls ordering-service's internal
@@ -335,7 +335,7 @@ advertised in discovery:
   `503 service_unavailable`. Device data collection is not emitted because the
   Stripe test/live PaymentIntent confirmation used here does not require a
   separate browser collection surface.
-- **VNPay** (`vnpay` / `vn.id.tuantranpro.api.vnpay`) requires no credential.
+- **VNPay** (`vnpay` / `vn.id.tuantranpro.vnpay`) requires no credential.
   UCP places the headless order with `paymentMethodId=vnpay` and calls
   `POST /internal/ucp/payments/initiate-redirect`; ordering-service and
   payment-service create the VNPay payment and return the signed hosted payment
@@ -347,7 +347,7 @@ advertised in discovery:
   `canceled` when it fails. A failed initiation result returns `402 payment_failed`;
   a pending payment without a redirect URL triggers internal pending-payment
   cancellation before the same response.
-- **Cash on Delivery** (`cod` / `vn.id.tuantranpro.api.cod`) requires no
+- **Cash on Delivery** (`cod` / `vn.id.tuantranpro.cod`) requires no
   credential and places the order with `paymentMethodId=cod`.
 
 Any other handler ID is rejected with `400 invalid_request` before an order is

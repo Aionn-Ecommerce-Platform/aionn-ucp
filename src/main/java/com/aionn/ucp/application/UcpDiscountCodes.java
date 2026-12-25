@@ -37,8 +37,9 @@ public final class UcpDiscountCodes {
                 throw new UcpProtocolException(400, "invalid_request",
                         "Discount codes must be non-blank strings", SEVERITY_ERROR, PATH_DISCOUNT_CODES);
             }
-            String trimmed = code.trim();
-            if (!seen.add(trimmed.toLowerCase(Locale.ROOT))) {
+            // Codes match case-insensitively; the store's voucher codes are upper case.
+            String trimmed = code.trim().toUpperCase(Locale.ROOT);
+            if (!seen.add(trimmed)) {
                 throw new UcpProtocolException(400, "invalid_request",
                         "Duplicate discount code: " + trimmed, SEVERITY_ERROR, PATH_DISCOUNT_CODES);
             }

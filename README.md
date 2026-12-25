@@ -4,8 +4,8 @@ Standalone Universal Commerce Protocol adapter for the Aionn commerce platform.
 
 The adapter owns UCP protocol models, discovery, schema validation, checkout sessions,
 identity links and webhook delivery. It advertises the Stripe tokenized-card
-(`vn.id.tuantranpro.api.stripe_tokenizer`), VNPay hosted-page (`vn.id.tuantranpro.api.vnpay`)
-and Cash on Delivery (`vn.id.tuantranpro.api.cod`) payment handlers plus the Discount
+(`vn.id.tuantranpro.stripe_tokenizer`), VNPay hosted-page (`vn.id.tuantranpro.vnpay`)
+and Cash on Delivery (`vn.id.tuantranpro.cod`) payment handlers plus the Discount
 and Payment Authentication extensions. It talks to the Aionn commerce backend only through
 `aionn-ordering-service`: HTTP `/internal/ucp/**` or the typed gRPC contract
 `ucp-commerce-contracts` (`COMMERCE_TRANSPORT=grpc`), without accessing any commerce
@@ -39,7 +39,7 @@ the REST endpoints. OAuth tokens outside their granted scopes get `403` with
 ```text
 Internet / AI agent
         |
-  ALB + ACM (api.tuantranpro.id.vn)
+  ALB + ACM (tuantranpro.id.vn)
         |
   Traefik Ingress (k3s)
         |
@@ -158,6 +158,35 @@ default `8091`). Optional local overrides live in `aionn-microservices/envs/ucp.
 - `python -I tools/oauth-demo/demo_platform.py --register`: interactive demo platform that
   registers a public client itself, opens the browser consent page and calls MCP tools.
 
+### UCP conformance suite
+
+`conformance/` holds the target and fixture files for the official UCP conformance suite
+(cloned next to this repository as `../ucp-conformance`, with its own virtualenv). With the
+local stack running and the adapter in Docker (`http://localhost:8080`):
+
+```powershell
+.\conformance\run.ps1 -Out $env:TEMP\opencode\conf_run.txt   # add -Filter <name> to narrow
+python -I .\conformance\summarize.py $env:TEMP\opencode\conf_run.txt
+```
+
+The suite serves the platform profile and the webhook receiver on this machine, so `run.ps1`
+passes `--agent_profile_url` and `--webhook_base_url` pointing at `host.docker.internal`.
+The adapter therefore needs these local-only settings in `aionn-microservices/envs/ucp.env`
+(all default off in production):
+
+| Setting | Why the suite needs it |
+| --- | --- |
+| `UCP_GUEST_ACCESS_ENABLED=true` | The suite sends no credentials; guests own their carts, checkouts and orders. Discovery stops listing gating scopes in `config.scopes`. |
+| `UCP_MOCK_PAYMENT_HANDLER_ENABLED=true` | Advertises `dev.mock.payment_handler` (`success_token` places the order as COD, any other token is declined with `payment_declined`). |
+| `UCP_ALLOW_PRIVATE_CALLBACK_HOSTS=true` | Lets the adapter fetch the platform profile and deliver webhooks to `host.docker.internal`; the outbound URL guard still allows only `http(s)`. |
+| `UCP_WEBHOOK_POLL_DELAY_MS=500`, `UCP_WEBHOOK_LOCK_AT_LEAST_FOR=PT0.4S` | Retries of a refused webhook arrive within the suite's wait window. |
+
+`UCP_SIGNATURE_PRIVATE_KEY` / `UCP_SIGNATURE_PUBLIC_KEY` must be set for the webhook signature
+tests: every delivery is signed (RFC 9421) and carries `Webhook-Id`, `Webhook-Timestamp`,
+`Content-Digest` and `UCP-Agent`, with the order entity (as Get Order returns it) as the body.
+The latest run passed 109 checks, with 60 skipped (optional triggers the store does not
+declare) and 0 failures.
+
 Running `./gradlew bootRun` on the host requires reachable dependencies: PostgreSQL
 `aionn_ucp` (with role `aionn_ucp_app` in Compose or a local Postgres), Redis, and
 ordering-service HTTP or gRPC. The Compose hostnames (`postgres-ucp`, `redis`,
@@ -187,7 +216,12 @@ See `.env.example`. At minimum:
   `UCP_REDIS_DATABASE=1`.
 - `UCP_METRICS_TOKEN` protects `GET /actuator/prometheus` through the
   `X-Metrics-Token` request header
-- `UCP_WEBHOOK_SECRET` and Ed25519 signing keys for platform consumers
+- `UCP_WEBHOOK_SECRET` and Ed25519 signing keys for platform consumers (webhooks carry
+  `Webhook-Id`, `Webhook-Timestamp`, `Content-Digest`, `UCP-Agent` and an RFC 9421 signature
+  over them; the `UCP-Agent` header points at the business profile `/.well-known/ucp`)
+- The payment handler documents are hosted on the storefront domain
+  (`https://<storefront-domain>/ucp/schemas/{cod,vnpay,stripe-tokenizer}.{md,json}`), and
+  handler names follow `vn.id.tuantranpro.<handler>`
 - `UCP_PLATFORM_API_KEYS` for platform/agent access
 - `UCP_BUYER_JWT_SECRET` / `UCP_BUYER_JWT_ISSUER` to verify storefront buyer JWTs locally
   (same HMAC secret and issuer as the identity service and gateway)

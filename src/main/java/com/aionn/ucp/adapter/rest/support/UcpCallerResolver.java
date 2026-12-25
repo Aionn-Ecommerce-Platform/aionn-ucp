@@ -37,7 +37,8 @@ public class UcpCallerResolver {
             return null;
         }
         String name = authentication.getName();
-        if (name == null || name.isBlank()) {
+        if (name == null || name.isBlank() || UcpProtocolConstants.GUEST_PRINCIPAL.equals(name)) {
+            // Guest access: no customer; carts and checkouts are owned by a ucp:guest:<id> identity.
             return null;
         }
         if (!name.startsWith(UcpProtocolConstants.PLATFORM_PRINCIPAL_PREFIX)) {

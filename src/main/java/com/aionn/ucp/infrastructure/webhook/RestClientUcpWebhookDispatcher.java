@@ -2,9 +2,11 @@ package com.aionn.ucp.infrastructure.webhook;
 
 import com.aionn.ucp.application.port.out.UcpMetricsPort;
 import com.aionn.ucp.application.port.out.UcpSigningPort;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
+import com.aionn.ucp.infrastructure.config.UcpPolicyProperties;
+import com.aionn.ucp.infrastructure.support.OutboundUrlGuard;
 import java.net.URI;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 
 import com.aionn.ucp.application.port.out.UcpWebhookDispatcherPort;
@@ -39,6 +41,9 @@ public class RestClientUcpWebhookDispatcher implements UcpWebhookDispatcherPort 
 
     static final String HEADER_SIGNATURE = "X-UCP-Signature";
     static final String HEADER_TIMESTAMP = "X-UCP-Timestamp";
+    static final String HEADER_WEBHOOK_ID = "Webhook-Id";
+    static final String HEADER_WEBHOOK_TIMESTAMP = "Webhook-Timestamp";
+    static final String HEADER_UCP_AGENT = "UCP-Agent";
     private static final String HMAC_ALGORITHM = "HmacSHA256";
     private static final String SIGNATURE_SCHEME = "v1";
 
@@ -48,6 +53,8 @@ public class RestClientUcpWebhookDispatcher implements UcpWebhookDispatcherPort 
     private final Clock clock;
     private final byte[] signingSecret; // null when unsigned
     private final UcpSigningPort signingPort; // null when unsigned
+    private final String businessProfileUrl; // null when the REST endpoint is not configured
+    private final boolean allowPrivateHosts;
 
     public RestClientUcpWebhookDispatcher(
             Optional<RestClient.Builder> restClientBuilder,
@@ -57,13 +64,23 @@ public class RestClientUcpWebhookDispatcher implements UcpWebhookDispatcherPort 
         this(restClientBuilder, metricsPort, properties, clock, Optional.empty());
     }
 
-    @Autowired
     public RestClientUcpWebhookDispatcher(
             Optional<RestClient.Builder> restClientBuilder,
             Optional<UcpMetricsPort> metricsPort,
             Optional<UcpProperties> properties,
             Optional<Clock> clock,
             Optional<UcpSigningPort> signingPort) {
+        this(restClientBuilder, metricsPort, properties, clock, signingPort, Optional.empty());
+    }
+
+    @Autowired
+    public RestClientUcpWebhookDispatcher(
+            Optional<RestClient.Builder> restClientBuilder,
+            Optional<UcpMetricsPort> metricsPort,
+            Optional<UcpProperties> properties,
+            Optional<Clock> clock,
+            Optional<UcpSigningPort> signingPort,
+            Optional<UcpPolicyProperties> policy) {
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(Duration.ofSeconds(3));
         requestFactory.setReadTimeout(Duration.ofSeconds(5));
@@ -77,6 +94,25 @@ public class RestClientUcpWebhookDispatcher implements UcpWebhookDispatcherPort 
         this.clock = clock.orElseGet(Clock::systemUTC);
         this.signingSecret = resolveSecret(properties.map(UcpProperties::webhookSecret).orElse(null));
         this.signingPort = signingPort.orElse(null);
+        this.businessProfileUrl = properties.map(UcpProperties::restEndpoint)
+                .map(RestClientUcpWebhookDispatcher::profileUrlFor).orElse(null);
+        this.allowPrivateHosts = policy.map(UcpPolicyProperties::allowPrivateCallbackHosts).orElse(false);
+    }
+
+    /** The business profile ({@code /.well-known/ucp}) on the origin that serves the REST API. */
+    static String profileUrlFor(String restEndpoint) {
+        if (restEndpoint == null || restEndpoint.isBlank()) {
+            return null;
+        }
+        try {
+            URI uri = URI.create(restEndpoint.trim());
+            if (uri.getScheme() == null || uri.getRawAuthority() == null) {
+                return null;
+            }
+            return uri.getScheme() + "://" + uri.getRawAuthority() + "/.well-known/ucp";
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 
     public RestClientUcpWebhookDispatcher(RestClient restClient) {
@@ -97,6 +133,8 @@ public class RestClientUcpWebhookDispatcher implements UcpWebhookDispatcherPort 
         this.clock = clock != null ? clock : Clock.systemUTC();
         this.signingSecret = resolveSecret(webhookSecret);
         this.signingPort = null;
+        this.businessProfileUrl = null;
+        this.allowPrivateHosts = false;
     }
 
     private static byte[] resolveSecret(String secret) {
@@ -112,7 +150,7 @@ public class RestClientUcpWebhookDispatcher implements UcpWebhookDispatcherPort 
             return false;
         }
 
-        if (!isSafeWebhookUrl(webhookUrl)) {
+        if (!OutboundUrlGuard.isSafe(webhookUrl, allowPrivateHosts)) {
             log.warn("Rejecting webhook dispatch to prohibited destination: {}", webhookUrl);
             return false;
         }
@@ -121,24 +159,40 @@ public class RestClientUcpWebhookDispatcher implements UcpWebhookDispatcherPort 
             log.info("Dispatching UCP webhook event '{}' for order '{}' to {}",
                     event.eventType(), event.orderId(), webhookUrl);
 
-            // Serialize once: the signature must cover exactly the bytes on the wire.
-            String body = objectMapper.writeValueAsString(event);
+            // The body is the order entity itself (order.md Events: a full current-state snapshot,
+            // never a delta). Serialize once: the signatures cover exactly the bytes on the wire.
+            String body = objectMapper.writeValueAsString(event.data() != null ? event.data() : Map.of());
+            // Webhook-Id and Webhook-Timestamp identify the event, so retries repeat them.
+            String webhookTimestamp = String.valueOf(
+                    (event.occurredAt() != null ? event.occurredAt() : clock.instant()).getEpochSecond());
+            Map<String, String> eventHeaders = new LinkedHashMap<>();
+            eventHeaders.put("Content-Type", MediaType.APPLICATION_JSON_VALUE);
+            if (businessProfileUrl != null) {
+                eventHeaders.put(HEADER_UCP_AGENT, "profile=\"" + businessProfileUrl + "\"");
+            }
+            eventHeaders.put(HEADER_WEBHOOK_ID, event.eventId());
+            eventHeaders.put(HEADER_WEBHOOK_TIMESTAMP, webhookTimestamp);
 
             var requestSpec = restClient.post()
                     .uri(webhookUrl)
                     .contentType(MediaType.APPLICATION_JSON)
                     .body(body);
+            // The request spec is a mutable builder: header() adds to it in place.
+            for (Map.Entry<String, String> header : eventHeaders.entrySet()) {
+                if (!"Content-Type".equals(header.getKey())) {
+                    requestSpec.header(header.getKey(), header.getValue());
+                }
+            }
 
             if (signingSecret != null) {
                 long timestamp = clock.instant().getEpochSecond();
                 String signature = sign(timestamp, body);
-                requestSpec = requestSpec
-                        .header(HEADER_TIMESTAMP, String.valueOf(timestamp))
-                        .header(HEADER_SIGNATURE, "t=" + timestamp + "," + SIGNATURE_SCHEME + "=" + signature);
+                requestSpec.header(HEADER_TIMESTAMP, String.valueOf(timestamp));
+                requestSpec.header(HEADER_SIGNATURE, "t=" + timestamp + "," + SIGNATURE_SCHEME + "=" + signature);
             }
             if (signingPort != null) {
-                // RFC 9421 signature over the same body, so spec verifiers can check
-                // it against the JWK published in the discovery profile.
+                // RFC 9421 signature over the body digest and the event headers, so platforms can
+                // verify it against the signing keys published in the business profile.
                 URI target = URI.create(webhookUrl);
                 String authority = target.getPort() == -1
                         ? target.getHost()
@@ -146,7 +200,7 @@ public class RestClientUcpWebhookDispatcher implements UcpWebhookDispatcherPort 
                 String path = target.getRawPath() == null || target.getRawPath().isEmpty()
                         ? "/"
                         : target.getRawPath();
-                signingPort.signRequest("POST", authority, path, body.getBytes(StandardCharsets.UTF_8))
+                signingPort.signRequest("POST", authority, path, body.getBytes(StandardCharsets.UTF_8), eventHeaders)
                         .forEach(requestSpec::header);
             }
 
@@ -174,70 +228,8 @@ public class RestClientUcpWebhookDispatcher implements UcpWebhookDispatcherPort 
     }
 
     static boolean isSafeWebhookUrl(String webhookUrl) {
-        if (webhookUrl == null || webhookUrl.isBlank()) {
-            return false;
-        }
-        try {
-            URI uri = URI.create(webhookUrl);
-            String scheme = uri.getScheme();
-            if (scheme == null || (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme))) {
-                return false;
-            }
-            String host = uri.getHost();
-            if (host == null || host.isBlank()) {
-                return false;
-            }
-            if (host.startsWith("[") && host.endsWith("]")) {
-                host = host.substring(1, host.length() - 1);
-            }
-            if (isProhibitedHost(host.toLowerCase())) {
-                return false;
-            }
-            return areResolvedAddressesSafe(host);
-        } catch (Exception e) {
-            return false;
-        }
+        return OutboundUrlGuard.isSafe(webhookUrl, false);
     }
-
-    private static boolean isIpv6UniqueLocal(InetAddress address) {
-        byte[] raw = address.getAddress();
-        return raw.length == 16 && (raw[0] & 0xfe) == 0xfc;
-    }
-
-    private static boolean isProhibitedHost(String lowerHost) {
-        if (lowerHost.equals("localhost") || lowerHost.endsWith(".localhost") || lowerHost.endsWith(".local")
-                || lowerHost.endsWith(".internal") || lowerHost.equals("127.0.0.1") || lowerHost.equals("::1")
-                || lowerHost.startsWith("10.") || lowerHost.startsWith("192.168.")
-                || lowerHost.startsWith("169.254.")) {
-            return true;
-        }
-        for (int i = 16; i <= 31; i++) {
-            if (lowerHost.startsWith("172." + i + ".")) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean areResolvedAddressesSafe(String host) {
-        try {
-            InetAddress[] addresses = InetAddress.getAllByName(host);
-            if (addresses == null || addresses.length == 0) {
-                return false;
-            }
-            for (InetAddress addr : addresses) {
-                if (addr.isLoopbackAddress() || addr.isSiteLocalAddress()
-                        || addr.isLinkLocalAddress() || addr.isMulticastAddress()
-                        || addr.isAnyLocalAddress() || isIpv6UniqueLocal(addr)) {
-                    return false;
-                }
-            }
-            return true;
-        } catch (UnknownHostException e) {
-            return false;
-        }
-    }
-
 
     private String sign(long timestamp, String body) {
         try {

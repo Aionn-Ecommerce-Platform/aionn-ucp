@@ -111,7 +111,7 @@ sequenceDiagram
   2. Builds the root discovery response for UCP protocol `2026-08-25`.
   3. Advertises the six implemented core capabilities (`cart`, `checkout`, `catalog.lookup`, `catalog.search`, `identity_linking`, `order`) when enabled via matching `aionn.ucp.capabilities.*` flags; when checkout is enabled it also advertises the Discount extension (`dev.ucp.shopping.discount`) and the Payment Authentication extension (`dev.ucp.common.payment.authentication`); remaining optional extensions are not advertised.
   4. Requires a nonblank `UCP_REST_ENDPOINT`; if it is blank, discovery returns no services, capabilities, or payment handlers even when the flags are enabled.
-  5. Publishes the Stripe saved-card payment handler (`vn.id.tuantranpro.api.stripe_tokenizer`, `UCP_PAYMENT_HANDLER_ENVIRONMENT` controls the advertised `test`/`live` environment label), the VNPay hosted-page handler (`vn.id.tuantranpro.api.vnpay`) and the Cash on Delivery handler (`vn.id.tuantranpro.api.cod`), each with its config, spec and schema URLs.
+  5. Publishes the Stripe saved-card payment handler (`vn.id.tuantranpro.stripe_tokenizer`, `UCP_PAYMENT_HANDLER_ENVIRONMENT` controls the advertised `test`/`live` environment label), the VNPay hosted-page handler (`vn.id.tuantranpro.vnpay`) and the Cash on Delivery handler (`vn.id.tuantranpro.cod`), each with its config, spec and schema URLs.
   6. Advertises both transports for `dev.ucp.shopping`: REST (`<UCP_REST_ENDPOINT>`) and Streamable HTTP MCP (`<endpoint base>/mcp`, derived from `UCP_REST_ENDPOINT` by replacing a trailing `/v1` with `/mcp`).
 
 ### Flow 2: Identity Linking

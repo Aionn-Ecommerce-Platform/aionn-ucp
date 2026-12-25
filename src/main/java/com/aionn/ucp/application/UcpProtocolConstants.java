@@ -38,6 +38,8 @@ public final class UcpProtocolConstants {
 
 
     public static final String PLATFORM_PRINCIPAL_PREFIX = "ucp:platform:";
+    /** Principal of a platform shopping as a guest without any credential (guest access policy). */
+    public static final String GUEST_PRINCIPAL = "ucp:guest";
 
     private UcpProtocolConstants() {
     }

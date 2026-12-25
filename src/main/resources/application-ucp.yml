@@ -25,9 +25,17 @@ aionn:
       poll-delay-ms: ${UCP_WEBHOOK_POLL_DELAY_MS:5000}
       batch-size: ${UCP_WEBHOOK_BATCH_SIZE:50}
       max-attempts: ${UCP_WEBHOOK_MAX_ATTEMPTS:10}
+      # Minimum hold on the delivery job lock between polls (ISO-8601 duration).
+      lock-at-least-for: ${UCP_WEBHOOK_LOCK_AT_LEAST_FOR:PT5S}
     signature-private-key: ${UCP_SIGNATURE_PRIVATE_KEY:}
     signature-public-key: ${UCP_SIGNATURE_PUBLIC_KEY:}
     payment-handler-environment: ${UCP_PAYMENT_HANDLER_ENVIRONMENT:test}
+    # Guest shopping without credentials and the UCP sample mock payment handler.
+    # Both default to off; they are enabled for official conformance-suite runs.
+    policy:
+      guest-access: ${UCP_GUEST_ACCESS_ENABLED:false}
+      mock-payment-handler: ${UCP_MOCK_PAYMENT_HANDLER_ENABLED:false}
+      allow-private-callback-hosts: ${UCP_ALLOW_PRIVATE_CALLBACK_HOSTS:false}
     # Storefront buyer JWT verification (same HMAC secret and issuer as the gateway).
     # Empty secret falls back to resolving the token through the commerce service.
     buyer-token:

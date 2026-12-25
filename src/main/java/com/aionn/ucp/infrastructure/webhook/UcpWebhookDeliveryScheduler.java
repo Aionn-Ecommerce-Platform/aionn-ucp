@@ -26,11 +26,17 @@ public class UcpWebhookDeliveryScheduler {
     private final Clock clock;
 
     @Scheduled(fixedDelayString = "${aionn.ucp.webhook.poll-delay-ms:5000}")
-    @SchedulerLock(name = "ucp-webhook-delivery", lockAtMostFor = "PT5M", lockAtLeastFor = "PT5S")
+    @SchedulerLock(name = "ucp-webhook-delivery", lockAtMostFor = "PT5M",
+            lockAtLeastFor = "${aionn.ucp.webhook.lock-at-least-for:PT5S}")
     public void deliverPending() {
         for (UcpWebhookDeliveryStore.PendingDelivery delivery : store.findPending(properties.batchSize())) {
             deliver(delivery);
         }
+    }
+
+    /** Delivers one queued event right away (for instance the order-created event). */
+    public void deliverNow(String deliveryId) {
+        store.findPendingById(deliveryId).ifPresent(this::deliver);
     }
 
     private void deliver(UcpWebhookDeliveryStore.PendingDelivery delivery) {

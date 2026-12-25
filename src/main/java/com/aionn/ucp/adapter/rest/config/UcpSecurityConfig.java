@@ -47,7 +47,10 @@ public class UcpSecurityConfig {
                                 "/actuator/health/**",
                                 "/actuator/info",
                                 "/actuator/prometheus",
-                                "/internal/**")
+                                "/internal/**",
+                                // Error dispatches (e.g. 405 for an unsupported method) must keep their
+                                // status instead of turning into an access-denied 403.
+                                "/error")
                         .permitAll()
                         .anyRequest().authenticated())
                 // Order: linked-platform OAuth tokens, then storefront buyer JWTs, then agent/platform keys.

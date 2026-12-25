@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json",
+  "$id": "https://tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json",
   "title": "Aionn Stripe Saved Card Payment Handler",
   "description": "Handler configuration and instrument credential shape for paying with a card saved on the Aionn buyer account.",
   "type": "object",

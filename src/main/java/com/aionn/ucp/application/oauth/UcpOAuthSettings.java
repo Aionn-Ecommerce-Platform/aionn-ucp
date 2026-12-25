@@ -46,6 +46,22 @@ public record UcpOAuthSettings(
     }
 
     /**
+     * RFC 9728 3.1 metadata URL of a resource on the issuer's origin: the well-known segment is
+     * inserted before the resource path, e.g. {@code /.well-known/oauth-protected-resource/ucp/mcp}.
+     */
+    public String protectedResourceMetadataUrl(String resourcePath) {
+        if (resourcePath == null || resourcePath.isBlank() || "/".equals(resourcePath)) {
+            return protectedResourceMetadataUrl();
+        }
+        return protectedResourceMetadataUrl() + (resourcePath.startsWith("/") ? "" : "/") + resourcePath;
+    }
+
+    /** The protected resource a request path belongs to: the MCP endpoint or the REST base path. */
+    public static String resourcePathFor(String requestPath) {
+        return requestPath != null && requestPath.startsWith("/ucp/mcp") ? "/ucp/mcp" : "/ucp/v1";
+    }
+
+    /**
      * Scheme + authority of a public REST endpoint, e.g. {@code https://api.example.com/ucp/v1}
      * becomes {@code https://api.example.com}; empty when the endpoint is missing or malformed.
      */

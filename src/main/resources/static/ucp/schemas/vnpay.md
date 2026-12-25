@@ -1,6 +1,6 @@
 # Aionn VNPay Payment Handler
 
-Handler name: `vn.id.tuantranpro.api.vnpay`
+Handler name: `vn.id.tuantranpro.vnpay`
 
 This payment handler lets a UCP platform or AI agent pay an Aionn checkout
 through VNPay's hosted payment page. No payment credential is collected by the
@@ -9,12 +9,12 @@ platform or sent to Aionn.
 ## Discovery config
 
 The business advertises the handler in `/.well-known/ucp` under
-`ucp.payment_handlers["vn.id.tuantranpro.api.vnpay"]` with:
+`ucp.payment_handlers["vn.id.tuantranpro.vnpay"]` with:
 
 - `id`: `vnpay`
 - `version`: pinned UCP version
 - `spec`: this document
-- `schema`: `https://api.tuantranpro.id.vn/ucp/schemas/vnpay.json`
+- `schema`: `https://tuantranpro.id.vn/ucp/schemas/vnpay.json`
 - `available_instruments`: `[{ "type": "bank" }]`
 - `config`: `{ "provider": "vnpay", "credential_type": "vnpay_redirect", "handler_id": "vnpay" }`
 

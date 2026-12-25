@@ -23,21 +23,58 @@ public class UcpWebhookDeliveryStore {
     }
 
     public void enqueue(String webhookUrl, UcpWebhookEvent event) {
+        enqueue(webhookUrl, event, null);
+    }
+
+    /**
+     * Stores the delivery once per event id.
+     *
+     * @param firstAttemptAt when the poller may first pick it up; null for now. A caller that
+     *                       delivers right away itself pushes this out so the poller does not send
+     *                       the same event concurrently.
+     * @return true when this call stored it, false when the event was already queued
+     */
+    public boolean enqueue(String webhookUrl, UcpWebhookEvent event, Instant firstAttemptAt) {
         try {
-            jdbcTemplate.update("""
+            return jdbcTemplate.update("""
                     INSERT INTO ucp_webhook_deliveries
-                        (delivery_id, event_type, order_id, webhook_url, payload)
-                    VALUES (?, ?, ?, ?, ?::jsonb)
+                        (delivery_id, event_type, order_id, webhook_url, payload, next_attempt_at)
+                    VALUES (?, ?, ?, ?, ?::jsonb, COALESCE(?, NOW()))
                     ON CONFLICT (delivery_id) DO NOTHING
                     """,
                     event.eventId(),
                     event.eventType(),
                     event.orderId(),
                     webhookUrl,
-                    objectMapper.writeValueAsString(event));
+                    objectMapper.writeValueAsString(event),
+                    firstAttemptAt == null ? null : java.sql.Timestamp.from(firstAttemptAt)) > 0;
         } catch (JsonProcessingException exception) {
             throw new IllegalArgumentException("Unable to serialize UCP webhook " + event.eventId(), exception);
         }
+    }
+
+    /** The pending delivery with this id, if it has not been delivered or given up on. */
+    public java.util.Optional<PendingDelivery> findPendingById(String deliveryId) {
+        return jdbcTemplate.query("""
+                SELECT delivery_id, webhook_url, payload, attempts
+                  FROM ucp_webhook_deliveries
+                 WHERE delivery_id = ? AND status = 'PENDING'
+                """,
+                (rs, rowNum) -> toPending(rs),
+                deliveryId).stream().findFirst();
+    }
+
+    /** Where this order's events go: the target its first event was sent to. */
+    public java.util.Optional<String> findWebhookUrlForOrder(String orderId) {
+        return jdbcTemplate.query("""
+                SELECT webhook_url
+                  FROM ucp_webhook_deliveries
+                 WHERE order_id = ?
+                 ORDER BY created_at
+                 LIMIT 1
+                """,
+                (rs, rowNum) -> rs.getString("webhook_url"),
+                orderId).stream().findFirst();
     }
 
     public List<PendingDelivery> findPending(int limit) {

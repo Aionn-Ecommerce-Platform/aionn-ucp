@@ -33,6 +33,8 @@ import org.springframework.stereotype.Service;
 public class UcpCartApplicationService {
 
     public static final String CART_SCHEMA_URI = UcpProtocolConstants.CART_SCHEMA_URI;
+    private static final String CAP_CART = "dev.ucp.shopping.cart";
+    private static final String CAP_DISCOUNT = "dev.ucp.shopping.discount";
     private static final String CART_CREATE_SCHEMA = "https://ucp.dev/schemas/requests/cart-create.json";
     private static final String CART_UPDATE_SCHEMA = "https://ucp.dev/schemas/requests/cart-update.json";
     private static final int MAX_LINE_ITEMS = 100;
@@ -127,10 +129,10 @@ public class UcpCartApplicationService {
                         "$.id"));
         verifyOwnership(existing, authenticatedUserId);
 
-        CartOperationsPort.CartSnapshot cleared = cartPort.clearCart(cartId, existing.userId());
-
-        UcpCartResponse response = buildCartResponse(cleared);
+        // Cancel Cart returns the cart state before deletion (cart spec, Cancel Cart).
+        UcpCartResponse response = buildCartResponse(existing);
         validateResponseSchema(response);
+        cartPort.clearCart(cartId, existing.userId());
         return response;
     }
 
@@ -276,7 +278,8 @@ public class UcpCartApplicationService {
                 UcpTotalResponse.subtotal(calculatedSubtotal),
                 UcpTotalResponse.total(calculatedSubtotal));
 
-        UcpResponseMetadata ucpMetadata = UcpResponseMetadata.success(UcpProtocolConstants.VERSION);
+        UcpResponseMetadata ucpMetadata = UcpResponseMetadata.success(UcpProtocolConstants.VERSION,
+                CAP_CART, CAP_DISCOUNT);
 
         Instant expiresAtInstant = (snapshot.createdAt() != null ? snapshot.createdAt() : clock.instant())
                 .plus(protocolPolicy.cartExpiry());

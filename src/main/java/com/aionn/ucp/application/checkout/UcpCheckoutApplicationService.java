@@ -1,5 +1,6 @@
 package com.aionn.ucp.application.checkout;
 
+import com.aionn.ucp.adapter.rest.dto.UcpMessage;
 import com.aionn.ucp.application.port.out.commerce.CatalogQueryPort;
 import com.aionn.ucp.application.port.out.commerce.PricingQueryPort;
 import com.aionn.ucp.application.port.out.commerce.CartOperationsPort;
@@ -84,6 +85,31 @@ public class UcpCheckoutApplicationService {
     private final SavedPaymentMethodQueryPort savedPaymentMethodQueryPort;
     @org.springframework.beans.factory.annotation.Value("${aionn.ucp.payment-handler-environment:test}")
     private String paymentHandlerEnvironment = "test";
+    /** Conformance-only UCP sample mock payment handler (aionn.ucp.policy.mock-payment-handler). */
+    @org.springframework.beans.factory.annotation.Value("${aionn.ucp.policy.mock-payment-handler:false}")
+    private boolean mockPaymentHandlerEnabled = false;
+    /** Most units one line item may request; larger quantities are clamped with a quantity_adjusted warning. */
+    @org.springframework.beans.factory.annotation.Value("${aionn.ucp.policy.max-line-item-quantity:999}")
+    private int maxLineItemQuantity = 999;
+
+    private com.aionn.ucp.application.port.out.UcpOrderCreatedNotifierPort orderCreatedNotifier;
+
+    /** Announces placed orders to the completing platform (order event webhooks); optional. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setOrderCreatedNotifier(
+            com.aionn.ucp.application.port.out.UcpOrderCreatedNotifierPort orderCreatedNotifier) {
+        this.orderCreatedNotifier = orderCreatedNotifier;
+    }
+
+    private static boolean isGuest(String userId) {
+        return userId == null || userId.startsWith("ucp:guest:");
+    }
+
+    private void announceOrderCreated(UcpCheckoutSession completed) {
+        if (orderCreatedNotifier != null && completed != null && completed.isCompleted()) {
+            orderCreatedNotifier.orderCreated(completed);
+        }
+    }
     private final ObjectMapper objectMapper = new ObjectMapper();
     private static final int STRIPE_COUNT = 256;
     private static final int MAX_LINE_ITEMS = 100;
@@ -286,7 +312,8 @@ public class UcpCheckoutApplicationService {
                     "Checkout must contain line_items or a valid cart_id", SEVERITY_ERROR, PATH_LINE_ITEMS);
         }
 
-        Map<String, Integer> items = extractSkuQuantities(request.lineItems());
+        List<UcpMessage> adjustments = new ArrayList<>();
+        Map<String, Integer> items = clampQuantities(extractSkuQuantities(request.lineItems()), adjustments);
         ValidatedPricing validated = validateItemsAndDeterminePricing(items);
 
         String checkoutId = "chk_" + IdGenerator.ulid();
@@ -312,7 +339,7 @@ public class UcpCheckoutApplicationService {
                 1L));
 
         sessionPort.save(session);
-        UcpCheckoutResponse response = buildCheckoutResponse(session);
+        UcpCheckoutResponse response = buildCheckoutResponse(session, adjustments);
         validateResponseSchema(response);
         return response;
     }
@@ -356,7 +383,8 @@ public class UcpCheckoutApplicationService {
                         SEVERITY_ERROR, PATH_LINE_ITEMS);
             }
 
-            Map<String, Integer> items = extractSkuQuantities(request.lineItems());
+            List<UcpMessage> adjustments = new ArrayList<>();
+            Map<String, Integer> items = clampQuantities(extractSkuQuantities(request.lineItems()), adjustments);
             ValidatedPricing validated = validateItemsAndDeterminePricing(items);
 
             UcpCheckoutSession updated = existing.withUpdatedItems(
@@ -381,7 +409,7 @@ public class UcpCheckoutApplicationService {
                         "Checkout session was modified concurrently", SEVERITY_ERROR, PATH_STATUS);
             }
 
-            UcpCheckoutResponse response = buildCheckoutResponse(updated);
+            UcpCheckoutResponse response = buildCheckoutResponse(updated, adjustments);
             validateResponseSchema(response);
             return response;
         }
@@ -442,13 +470,18 @@ public class UcpCheckoutApplicationService {
             boolean stripeFlow = UcpPaymentHandlers.isStripeHandler(selectedHandlerId);
             boolean vnpayFlow = UcpPaymentHandlers.isVnpayHandler(selectedHandlerId);
             boolean codFlow = UcpPaymentHandlers.isCodHandler(selectedHandlerId);
+            boolean mockFlow = mockPaymentHandlerEnabled && UcpPaymentHandlers.isMockHandler(selectedHandlerId);
             if (selectedInstrument == null || selectedHandlerId == null
-                    || (!stripeFlow && !codFlow && !vnpayFlow)) {
+                    || (!stripeFlow && !codFlow && !vnpayFlow && !mockFlow)) {
                 throw new UcpProtocolException(400, selectedInstrument == null ? "payment_required" : "invalid_request",
                         selectedInstrument == null
                                 ? "Complete Checkout requires a selected payment instrument"
                                 : "Unsupported payment handler: " + selectedHandlerId,
                         SEVERITY_ERROR, PATH_PAYMENT);
+            }
+            if (mockFlow) {
+                // The mock handler declines every token except success_token, before any order exists.
+                verifyMockPaymentToken(selectedInstrument);
             }
             String savedPaymentMethodId = stripeFlow ? extractSavedPaymentMethodId(selectedInstrument) : null;
             if (stripeFlow && paymentInitiationPort == null) {
@@ -464,6 +497,13 @@ public class UcpCheckoutApplicationService {
             }
 
             ValidatedPricing validated = validateItemsAndDeterminePricing(effective.items());
+            if (isGuest(effective.userId()) && resolveShippingAddress(effective) == null) {
+                // Every order ships. A signed-in buyer falls back to the saved default address; a guest
+                // has none, so refuse before any order exists instead of failing inside placement.
+                throw new UcpProtocolException(400, "missing",
+                        "A shipping destination is required: select one under fulfillment.methods",
+                        UcpMessage.SEVERITY_REQUIRES_BUYER_INPUT, "$.fulfillment");
+            }
 
             // Reserve a durable 'completing' state before invoking placeHeadless.
             UcpCheckoutSession completing = effective.isCompleting() ? effective : effective.withCompleting(now);
@@ -613,11 +653,13 @@ public class UcpCheckoutApplicationService {
                         .map(s -> s.withCompleted(placedOrder.orderId(), now, completedPriceSnapshot))
                         .orElse(completed);
                 sessionPort.save(recovered);
+                announceOrderCreated(recovered);
                 UcpCheckoutResponse response = buildCheckoutResponse(recovered);
                 validateResponseSchema(response);
                 return response;
             }
 
+            announceOrderCreated(completed);
             UcpCheckoutResponse response = buildCheckoutResponse(completed);
             validateResponseSchema(response);
             return response;
@@ -712,6 +754,25 @@ public class UcpCheckoutApplicationService {
     private List<String> resolveDiscountCodes(UcpCheckoutRequest request, List<String> fallbackCodes) {
         return UcpDiscountCodes.from(request == null ? null : request.discounts())
                 .orElseGet(() -> fallbackCodes == null ? List.of() : List.copyOf(fallbackCodes));
+    }
+
+    /**
+     * Mirrors the UCP sample mock handler: a raw card credential with a number is accepted, a token
+     * credential is accepted only as {@code success_token}, anything else is declined.
+     */
+    private static void verifyMockPaymentToken(Map<String, Object> instrument) {
+        Object credential = instrument.get("credential");
+        if (credential instanceof Map<?, ?> map && "card".equals(map.get("type"))
+                && map.get("number") instanceof String number && !number.isBlank()) {
+            return;
+        }
+        String token = credential instanceof Map<?, ?> map && map.get("token") != null
+                ? String.valueOf(map.get("token"))
+                : null;
+        if (!UcpPaymentHandlers.MOCK_SUCCESS_TOKEN.equals(token)) {
+            throw new UcpProtocolException(402, "payment_declined",
+                    "Payment declined by the mock payment handler", SEVERITY_ERROR, PATH_PAYMENT);
+        }
     }
 
     private String extractSavedPaymentMethodId(Map<String, Object> instrument) {
@@ -1011,11 +1072,20 @@ public class UcpCheckoutApplicationService {
         } catch (RuntimeException ex) {
             // An incomplete address must not make a price preview fail; completion will validate
             // it again with a clear protocol error.
-            return null;
+            destination = null;
         }
-        if (destination == null) {
-            return null;
-        }
+        // Without a destination the quote still prices the merchandise and its discounts; only the
+        // shipping fee (and a shipping voucher) needs an address.
+        CheckoutQuotePort.ShippingAddress quoteAddress = destination == null ? null
+                : new CheckoutQuotePort.ShippingAddress(
+                        destination.addressId(),
+                        destination.contactName(),
+                        destination.phone(),
+                        destination.detailAddress(),
+                        destination.wardCode(),
+                        destination.districtCode(),
+                        destination.provinceCode(),
+                        destination.countryCode());
         List<CheckoutQuotePort.Line> quoteLines = session.items().entrySet().stream()
                 .map(entry -> new CheckoutQuotePort.Line(entry.getKey(), entry.getValue()))
                 .toList();
@@ -1026,15 +1096,7 @@ public class UcpCheckoutApplicationService {
                     quoteLines,
                     session.currency(),
                     voucherCodes.size() == 1 ? voucherCodes.get(0) : null,
-                    new CheckoutQuotePort.ShippingAddress(
-                            destination.addressId(),
-                            destination.contactName(),
-                            destination.phone(),
-                            destination.detailAddress(),
-                            destination.wardCode(),
-                            destination.districtCode(),
-                            destination.provinceCode(),
-                            destination.countryCode()),
+                    quoteAddress,
                     voucherCodes,
                     session.orderId()));
             if (quote == null || quote.currency() == null
@@ -1048,7 +1110,33 @@ public class UcpCheckoutApplicationService {
         }
     }
 
+    /**
+     * Business outcomes for quantities: a line asking for more than {@code maxLineItemQuantity} units is
+     * clamped, and the response explains it with a {@code quantity_adjusted} warning.
+     */
+    private Map<String, Integer> clampQuantities(Map<String, Integer> items, List<UcpMessage> adjustments) {
+        Map<String, Integer> clamped = new LinkedHashMap<>();
+        int index = 0;
+        for (Map.Entry<String, Integer> entry : items.entrySet()) {
+            int qty = entry.getValue();
+            if (qty > maxLineItemQuantity) {
+                adjustments.add(UcpMessage.warning("quantity_adjusted",
+                        "Quantity reduced from " + qty + " to the per-item limit of " + maxLineItemQuantity,
+                        "$.line_items[" + index + "].quantity"));
+                qty = maxLineItemQuantity;
+            }
+            clamped.put(entry.getKey(), qty);
+            index++;
+        }
+        return clamped;
+    }
+
     private UcpCheckoutResponse buildCheckoutResponse(UcpCheckoutSession session) {
+        return buildCheckoutResponse(session, List.of());
+    }
+
+    private UcpCheckoutResponse buildCheckoutResponse(UcpCheckoutSession session, List<UcpMessage> extraMessages) {
+        List<UcpMessage> messages = new ArrayList<>(extraMessages);
         List<String> skuIds = new ArrayList<>(session.items().keySet());
         Map<String, PricingQueryPort.SkuPricing> pricingMap = null;
 
@@ -1094,6 +1182,11 @@ public class UcpCheckoutApplicationService {
                 if (productView.imageUrls() != null && !productView.imageUrls().isEmpty()) {
                     imageUrl = productView.imageUrls().get(0);
                 }
+                // An open session reports lines that can no longer be bought (no sellable stock).
+                if (!session.isCompleted() && !session.isCanceled() && isOutOfStock(productView, skuId)) {
+                    messages.add(UcpMessage.error("out_of_stock", "Item is out of stock: " + title,
+                            UcpMessage.SEVERITY_REQUIRES_BUYER_INPUT, "$.line_items[" + (itemIndex - 1) + "]"));
+                }
             }
 
             long itemTotal = unitPriceMinor * qty;
@@ -1134,7 +1227,7 @@ public class UcpCheckoutApplicationService {
                 : null;
 
         UcpResponseMetadata ucpMetadata = UcpResponseMetadata.checkoutSuccess(
-                UcpProtocolConstants.VERSION, paymentHandlerEnvironment);
+                UcpProtocolConstants.VERSION, paymentHandlerEnvironment, mockPaymentHandlerEnabled);
 
         Map<String, List<Map<String, Object>>> actions = null;
         String continueUrl = null;
@@ -1201,13 +1294,94 @@ public class UcpCheckoutApplicationService {
                 session.buyer(),
                 session.context(),
                 UcpPaymentSanitizer.sanitize(session.payment()),
-                session.fulfillment(),
+                responseFulfillment(session, quote, lineItemResponses),
                 orderConfirmation,
                 session.expiresAt() != null ? session.expiresAt().toString() : null,
-                null,
+                messages.isEmpty() ? null : List.copyOf(messages),
                 discounts,
                 actions,
                 continueUrl);
+    }
+
+    static final String STANDARD_OPTION_ID = "standard";
+    static final String STANDARD_OPTION_TITLE = "Standard Delivery";
+
+    /**
+     * The fulfillment the platform chose, completed with what the business decides: method and
+     * group ids, the line items they cover and, once a shippable destination is selected, the
+     * shipping option the store offers with its quoted fee.
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> responseFulfillment(UcpCheckoutSession session, CheckoutQuotePort.Quote quote,
+            List<UcpLineItemResponse> lines) {
+        Map<String, Object> requested = session.fulfillment();
+        if (requested == null || !(requested.get("methods") instanceof List<?> methods)) {
+            return requested;
+        }
+        List<String> lineIds = lines.stream().map(UcpLineItemResponse::id).toList();
+        boolean shippable = isShippable(session);
+        long fee = quote == null ? 0L : quote.shippingMinor();
+        List<Map<String, Object>> outMethods = new ArrayList<>();
+        int methodIndex = 1;
+        for (Object raw : methods) {
+            if (!(raw instanceof Map<?, ?> rawMethod)) {
+                continue;
+            }
+            Map<String, Object> method = new LinkedHashMap<>((Map<String, Object>) rawMethod);
+            method.putIfAbsent("id", "method_" + methodIndex++);
+            method.putIfAbsent("type", "shipping");
+            method.put("line_item_ids", lineIds);
+            if ("shipping".equals(method.get("type")) && shippable && method.get("selected_destination_id") != null) {
+                Map<String, Object> option = new LinkedHashMap<>();
+                option.put("id", STANDARD_OPTION_ID);
+                option.put("title", STANDARD_OPTION_TITLE);
+                option.put("totals", List.of(
+                        Map.of("type", "fulfillment", "display_text", "Shipping", "amount", fee),
+                        Map.of("type", "total", "amount", fee)));
+                Map<String, Object> group = new LinkedHashMap<>();
+                group.put("id", groupId(method.get("groups")));
+                group.put("line_item_ids", lineIds);
+                group.put("options", List.of(option));
+                // The store offers a single shipping option and already prices its fee into the
+                // totals, so it is always the selected one.
+                group.put("selected_option_id", STANDARD_OPTION_ID);
+                method.put("groups", List.of(group));
+            }
+            outMethods.add(method);
+        }
+        Map<String, Object> out = new LinkedHashMap<>(requested);
+        out.put("methods", outMethods);
+        return out;
+    }
+
+    /** The store ships within Vietnam to destinations that resolve to administrative codes. */
+    private boolean isShippable(UcpCheckoutSession session) {
+        try {
+            OrderPlacementPort.PlaceCommand.ShippingAddress address = resolveShippingAddress(session);
+            return address != null && isVietnam(address.countryCode())
+                    && address.provinceCode() != null && address.wardCode() != null;
+        } catch (RuntimeException ex) {
+            return false;
+        }
+    }
+
+    private static String groupId(Object groups) {
+        if (groups instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map<?, ?> group
+                && group.get("id") instanceof String id && !id.isBlank()) {
+            return id;
+        }
+        return "group_1";
+    }
+
+    private static boolean isOutOfStock(CatalogQueryPort.ProductView view, String skuId) {
+        if (view.variants() == null) {
+            return false;
+        }
+        return view.variants().stream()
+                .filter(variant -> skuId.equals(variant.skuId()))
+                .findFirst()
+                .map(variant -> !variant.available())
+                .orElse(false);
     }
 
     private UcpCheckoutSession refreshPendingPayment(UcpCheckoutSession session, Instant now) {
@@ -1229,6 +1403,7 @@ public class UcpCheckoutApplicationService {
             UcpCheckoutSession completed = session.withCompleted(
                     session.orderId(), now, session.priceSnapshot());
             if (sessionPort.updateIfMatches(completed, session.version(), session.status())) {
+                announceOrderCreated(completed);
                 return completed;
             }
             return sessionPort.findById(session.id()).orElse(completed);

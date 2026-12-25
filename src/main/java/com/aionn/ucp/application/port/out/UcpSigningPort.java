@@ -18,4 +18,11 @@ public interface UcpSigningPort {
     // @param path      request path
     // @return {} when signing is disabled, otherwise {@code Signature-Input} and {@code Signature}
     Map<String, String> signRequest(String method, String authority, String path, byte[] body);
+
+    // Same, also covering the given request headers (name to value, in signing order), as
+    // signatures.md requires for headers such as UCP-Agent, Content-Type and the webhook event ids.
+    default Map<String, String> signRequest(String method, String authority, String path, byte[] body,
+            Map<String, String> coveredHeaders) {
+        return signRequest(method, authority, path, body);
+    }
 }

@@ -62,6 +62,36 @@ class RestClientUcpWebhookDispatcherTest {
                 boolean result = dispatcher.dispatch("https://example.com/webhook", event);
                 assertThat(result).isTrue();
                 verify(metricsPort).recordWebhookDispatch("order.shipped", true);
+                // Webhook-Id and Webhook-Timestamp identify the event; retries repeat them.
+                verify(requestBodySpec).header("Webhook-Id", "evt_1");
+                verify(requestBodySpec).header("Webhook-Timestamp",
+                                String.valueOf(event.occurredAt().getEpochSecond()));
+        }
+
+        @Test
+        void dispatchSendsTheOrderEntityAsTheBody() {
+                UcpWebhookEvent event = new UcpWebhookEvent(
+                                "evt_9", "order.created", "ord_9", Instant.now(), Map.of("id", "ord_9"));
+
+                when(restClient.post()).thenReturn(requestBodyUriSpec);
+                when(requestBodyUriSpec.uri("https://example.com/webhook")).thenReturn(requestBodySpec);
+                when(requestBodySpec.contentType(MediaType.APPLICATION_JSON)).thenReturn(requestBodySpec);
+                when(requestBodySpec.body(ArgumentMatchers.anyString())).thenReturn(requestBodySpec);
+                when(requestBodySpec.retrieve()).thenReturn(responseSpec);
+                when(responseSpec.toBodilessEntity()).thenReturn(ResponseEntity.ok().build());
+
+                assertThat(dispatcher.dispatch("https://example.com/webhook", event)).isTrue();
+                verify(requestBodySpec).body("{\"id\":\"ord_9\"}");
+        }
+
+        @Test
+        void businessProfileUrlIsTheWellKnownDocumentOfTheRestOrigin() {
+                assertThat(RestClientUcpWebhookDispatcher.profileUrlFor("https://api.example.com/ucp/v1"))
+                                .isEqualTo("https://api.example.com/.well-known/ucp");
+                assertThat(RestClientUcpWebhookDispatcher.profileUrlFor("http://localhost:8080/ucp/v1"))
+                                .isEqualTo("http://localhost:8080/.well-known/ucp");
+                assertThat(RestClientUcpWebhookDispatcher.profileUrlFor(" ")).isNull();
+                assertThat(RestClientUcpWebhookDispatcher.profileUrlFor("not a url")).isNull();
         }
 
         @Test
@@ -143,10 +173,8 @@ class RestClientUcpWebhookDispatcherTest {
                 when(requestBodySpec.contentType(MediaType.APPLICATION_JSON))
                                 .thenReturn(requestBodySpec);
                 when(requestBodySpec.body(ArgumentMatchers.anyString())).thenReturn(requestBodySpec);
-                when(requestBodySpec.header(ArgumentMatchers.eq("X-UCP-Timestamp"),
-                                ArgumentMatchers.anyString())).thenReturn(requestBodySpec);
-                when(requestBodySpec.header(ArgumentMatchers.eq("X-UCP-Signature"),
-                                ArgumentMatchers.anyString())).thenReturn(requestBodySpec);
+                when(requestBodySpec.header(ArgumentMatchers.anyString(), ArgumentMatchers.anyString()))
+                                .thenReturn(requestBodySpec);
                 when(requestBodySpec.retrieve()).thenReturn(responseSpec);
                 when(responseSpec.toBodilessEntity()).thenReturn(ResponseEntity.ok().build());
 

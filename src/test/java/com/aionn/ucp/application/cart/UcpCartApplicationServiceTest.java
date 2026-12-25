@@ -311,15 +311,22 @@ class UcpCartApplicationServiceTest {
                                 "cart-cancel", "user-cancel", Map.of("sku-1", 1), null, now, now);
                 when(cartPort.findCartById("cart-cancel")).thenReturn(Optional.of(existing));
 
+                when(pricingPort.resolvePricing(List.of("sku-1"))).thenReturn(Map.of("sku-1",
+                                new PricingQueryPort.SkuPricing("sku-1", "merchant-1", BigDecimal.valueOf(10), "USD",
+                                                true)));
+                when(catalogQueryPort.findByProductOrSkuId("sku-1")).thenReturn(Optional.of(
+                                new CatalogQueryPort.ProductView("prod-1", "Item", "Item", List.of(), List.of())));
                 CartOperationsPort.CartSnapshot cleared = new CartOperationsPort.CartSnapshot(
                                 "cart-cancel", "user-cancel", Map.of(), null, now, now);
                 when(cartPort.clearCart("cart-cancel", "user-cancel")).thenReturn(cleared);
 
                 UcpCartResponse response = service.cancelCart("cart-cancel", "user-cancel");
 
+                // Cancel returns the cart as it stood when it was canceled, then deletes it.
                 assertThat(response.id()).isEqualTo("cart-cancel");
-                assertThat(response.lineItems()).isEmpty();
-                assertThat(response.totals().get(0).amount()).isEqualTo(0L);
+                assertThat(response.lineItems()).hasSize(1);
+                assertThat(response.totals().get(0).amount()).isEqualTo(1000L);
+                verify(cartPort).clearCart("cart-cancel", "user-cancel");
         }
 
         @Test

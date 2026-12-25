@@ -1,0 +1,32 @@
+{
+  "ucp_version": "2026-08-25",
+  "required_capabilities": [
+    "dev.ucp.shopping.catalog.search",
+    "dev.ucp.shopping.catalog.lookup",
+    "dev.ucp.shopping.cart",
+    "dev.ucp.shopping.checkout",
+    "dev.ucp.shopping.order",
+    "dev.ucp.shopping.discount",
+    "dev.ucp.common.identity_linking",
+    "dev.ucp.common.payment.authentication"
+  ],
+  "currency": "VND",
+  "items": [
+    {
+      "id": "01M9SK000000000000000004e8",
+      "title": "Gậy selfie Bluetooth Pro Signature",
+      "price": 1000000
+    }
+  ],
+  "out_of_stock_item": {
+    "id": "01M74HBTXYSYYBGQ957ZKZCWAQ",
+    "title": "Set đầm dự tiệc"
+  },
+  "non_existent_item": {
+    "id": "nonexistent_sku_conformance",
+    "title": "Non-existent Item"
+  },
+  "catalog": {
+    "search_query": "a"
+  }
+}

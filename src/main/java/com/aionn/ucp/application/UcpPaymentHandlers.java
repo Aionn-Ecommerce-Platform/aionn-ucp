@@ -6,21 +6,51 @@ import java.util.Map;
 
 public final class UcpPaymentHandlers {
 
-    public static final String STRIPE_HANDLER_KEY = "vn.id.tuantranpro.api.stripe_tokenizer";
+    public static final String STRIPE_HANDLER_KEY = "vn.id.tuantranpro.stripe_tokenizer";
     public static final String STRIPE_HANDLER_ID = "stripe_tokenizer";
     public static final String SAVED_CARD_CREDENTIAL_TYPE = "saved_payment_method";
-    public static final String STRIPE_SPEC_URL = "https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.md";
-    public static final String STRIPE_SCHEMA_URL = "https://api.tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json";
-    public static final String VNPAY_HANDLER_KEY = "vn.id.tuantranpro.api.vnpay";
+    public static final String STRIPE_SPEC_URL = "https://tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.md";
+    public static final String STRIPE_SCHEMA_URL = "https://tuantranpro.id.vn/ucp/schemas/stripe-tokenizer.json";
+    public static final String VNPAY_HANDLER_KEY = "vn.id.tuantranpro.vnpay";
     public static final String VNPAY_HANDLER_ID = "vnpay";
-    public static final String VNPAY_SPEC_URL = "https://api.tuantranpro.id.vn/ucp/schemas/vnpay.md";
-    public static final String VNPAY_SCHEMA_URL = "https://api.tuantranpro.id.vn/ucp/schemas/vnpay.json";
-    public static final String COD_HANDLER_KEY = "vn.id.tuantranpro.api.cod";
+    public static final String VNPAY_SPEC_URL = "https://tuantranpro.id.vn/ucp/schemas/vnpay.md";
+    public static final String VNPAY_SCHEMA_URL = "https://tuantranpro.id.vn/ucp/schemas/vnpay.json";
+    public static final String COD_HANDLER_KEY = "vn.id.tuantranpro.cod";
     public static final String COD_HANDLER_ID = "cod";
-    public static final String COD_SPEC_URL = "https://api.tuantranpro.id.vn/ucp/schemas/cod.md";
-    public static final String COD_SCHEMA_URL = "https://api.tuantranpro.id.vn/ucp/schemas/cod.json";
+    public static final String COD_SPEC_URL = "https://tuantranpro.id.vn/ucp/schemas/cod.md";
+    public static final String COD_SCHEMA_URL = "https://tuantranpro.id.vn/ucp/schemas/cod.json";
+    /** UCP sample mock handler used by the official conformance suite (never charges). */
+    public static final String MOCK_HANDLER_KEY = "dev.mock.payment_handler";
+    public static final String MOCK_HANDLER_ID = "mock_payment_handler";
+    public static final String MOCK_SUCCESS_TOKEN = "success_token";
 
     private UcpPaymentHandlers() {
+    }
+
+    public static boolean isMockHandler(String handlerId) {
+        return MOCK_HANDLER_ID.equals(handlerId) || MOCK_HANDLER_KEY.equals(handlerId);
+    }
+
+    /**
+     * The conformance mock handler. It declares no {@code spec}/{@code schema}: the business
+     * payment-handler schema does not require them and the sample handler publishes no document.
+     */
+    public static Map<String, Object> mockHandler(String version) {
+        Map<String, Object> handler = new LinkedHashMap<>();
+        handler.put("id", MOCK_HANDLER_ID);
+        handler.put("version", version);
+        handler.put("available_instruments", List.of(Map.of("type", "card")));
+        handler.put("config", Map.of());
+        return handler;
+    }
+
+    public static Map<String, List<Map<String, Object>>> registry(String version, String environment,
+            boolean includeMock) {
+        Map<String, List<Map<String, Object>>> handlers = registry(version, environment);
+        if (includeMock) {
+            handlers.put(MOCK_HANDLER_KEY, List.of(mockHandler(version)));
+        }
+        return handlers;
     }
 
     public static boolean isStripeHandler(String handlerId) {

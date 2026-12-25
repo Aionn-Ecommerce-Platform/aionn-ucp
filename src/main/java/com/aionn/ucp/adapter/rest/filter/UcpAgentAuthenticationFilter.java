@@ -8,6 +8,7 @@ import com.aionn.ucp.adapter.rest.dto.UcpMessage;
 import com.aionn.ucp.application.UcpProtocolConstants;
 import com.aionn.ucp.application.oauth.UcpOAuthSettings;
 import com.aionn.ucp.application.policy.UcpScopePolicy;
+import com.aionn.ucp.infrastructure.config.UcpPolicyProperties;
 import com.aionn.ucp.infrastructure.config.UcpProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.FilterChain;
@@ -46,12 +47,14 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(UcpAgentAuthenticationFilter.class);
     private static final String ROLE_UCP_PLATFORM = "ROLE_UCP_PLATFORM";
     private static final String ROLE_UCP_AGENT = "ROLE_UCP_AGENT";
+    public static final String ROLE_UCP_GUEST = "ROLE_UCP_GUEST";
 
     private final Map<String, String> platformKeys; // apiKey -> platformId
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final UcpProperties properties;
     private final AgentCredentialPort agentCredentialPort;
     private final UserRoleQueryPort userRoleQueryPort;
+    private boolean guestAccess;
 
     public UcpAgentAuthenticationFilter(UcpProperties properties) {
         this(properties, (AgentCredentialPort) null, (UserRoleQueryPort) null);
@@ -112,7 +115,7 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
         if (buyerAuthenticated) {
             attachPlatformAttributeIfValid(request);
             if (!canCompleteCheckout(existing.getName(), request)) {
-                writeRoleError(response);
+                writeRoleError(request, response);
                 return;
             }
             filterChain.doFilter(request, response);
@@ -120,8 +123,13 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
         }
 
         String apiKey = request.getHeader(HEADER_API_KEY);
+        if ((apiKey == null || apiKey.isBlank()) && isGuestEligible(request)) {
+            bindGuest();
+            filterChain.doFilter(request, response);
+            return;
+        }
         if (apiKey == null || apiKey.isBlank()) {
-            writeError(response, HttpStatus.UNAUTHORIZED, "signature_missing",
+            writeError(request, response, HttpStatus.UNAUTHORIZED, "signature_missing",
                     "Missing credentials: send header X-UCP-Api-Key with an agent API key (create one at "
                             + "https://tuantranpro.id.vn/account/agent-identities), or authenticate with a "
                             + "buyer session or platform credential.");
@@ -136,13 +144,13 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
             Set<String> required = UcpScopePolicy.requiredScopes(
                     request.getMethod(), request.getRequestURI());
             if (!UcpScopePolicy.allows(agent.permissions(), required)) {
-                writeScopeError(response, required);
+                writeScopeError(request, response, required);
                 return;
             }
             // Placing an order is buyer-only, and the agent acts as its owner.
             // Admin/staff accounts must not be able to checkout through UCP.
             if (!canCompleteCheckout(agent.ownerId(), request)) {
-                writeRoleError(response);
+                writeRoleError(request, response);
                 return;
             }
             bindAgent(agent, request);
@@ -153,13 +161,47 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
         String platformId = lookupPlatform(apiKey.trim());
         if (platformId == null) {
             log.debug("UCP credential rejected for {}", request.getRequestURI());
-            writeError(response, HttpStatus.UNAUTHORIZED, "signature_invalid",
+            writeError(request, response, HttpStatus.UNAUTHORIZED, "signature_invalid",
                     "Invalid or expired credentials: check X-UCP-Api-Key (agent keys can be recreated at "
                             + "https://tuantranpro.id.vn/account/agent-identities) or your buyer/platform credential.");
             return;
         }
         bindPlatform(platformId, request);
         filterChain.doFilter(request, response);
+    }
+
+    /** Applies the guest access policy ({@code aionn.ucp.policy.guest-access}). */
+    @Autowired(required = false)
+    public void setPolicy(UcpPolicyProperties policy) {
+        this.guestAccess = policy != null && policy.guestAccess();
+    }
+
+    /**
+     * A request with no credential at all may shop as a guest when the policy allows it. A request
+     * that presented a bearer token which nothing accepted is NOT downgraded to a guest: it keeps
+     * the 401 so a stale or forged token is reported instead of silently ignored. Identity-link
+     * management always needs a customer or platform credential.
+     */
+    private boolean isGuestEligible(HttpServletRequest request) {
+        if (!guestAccess) {
+            return false;
+        }
+        String authorization = request.getHeader("Authorization");
+        if (authorization != null && !authorization.isBlank()) {
+            return false;
+        }
+        String path = UcpOAuthBearerFilter.pathWithinApplication(request);
+        return path != null && (path.equals("/ucp/mcp")
+                || path.startsWith("/ucp/v1/carts")
+                || path.startsWith("/ucp/v1/checkout-sessions")
+                || path.startsWith("/ucp/v1/orders"));
+    }
+
+    private static void bindGuest() {
+        var auth = new UsernamePasswordAuthenticationToken(
+                UcpProtocolConstants.GUEST_PRINCIPAL, null,
+                List.of(new SimpleGrantedAuthority(ROLE_UCP_GUEST)));
+        SecurityContextHolder.getContext().setAuthentication(auth);
     }
 
     private boolean isPublicCatalog(HttpServletRequest request) {
@@ -248,32 +290,34 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
                 && path.endsWith("/complete");
     }
 
-    private void writeRoleError(HttpServletResponse response) throws IOException {
-        writeError(response, HttpStatus.FORBIDDEN, "buyer_role_required",
+    private void writeRoleError(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        writeError(request, response, HttpStatus.FORBIDDEN, "buyer_role_required",
                 "Checkout completion requires a buyer account");
     }
 
-    private void writeScopeError(HttpServletResponse response, Set<String> required) throws IOException {
+    private void writeScopeError(HttpServletRequest request, HttpServletResponse response, Set<String> required)
+            throws IOException {
         String version = properties != null ? properties.version() : UcpProtocolConstants.VERSION;
         String scopes = String.join(" ", required);
         UcpErrorResponse error = UcpErrorResponse.of(version, "insufficient_scope",
                 "Agent credential is missing a required scope: " + scopes,
                 UcpMessage.SEVERITY_UNRECOVERABLE);
         response.setStatus(HttpStatus.FORBIDDEN.value());
-        writeOAuthChallenge(response, "error=\"insufficient_scope\"");
+        writeOAuthChallenge(request, response, "error=\"insufficient_scope\"");
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding("UTF-8");
         response.getWriter().write(objectMapper.writeValueAsString(error));
     }
 
-    private void writeError(HttpServletResponse response, HttpStatus status, String code, String message)
+    private void writeError(HttpServletRequest request, HttpServletResponse response, HttpStatus status,
+            String code, String message)
             throws IOException {
         String version = properties != null ? properties.version() : UcpProtocolConstants.VERSION;
         UcpErrorResponse error = UcpErrorResponse.of(version, code, message, UcpMessage.SEVERITY_UNRECOVERABLE);
         response.setStatus(status.value());
         if (status == HttpStatus.UNAUTHORIZED) {
             // MCP clients discover the authorization server through this challenge (RFC 9728).
-            writeOAuthChallenge(response, "signature_invalid".equals(code) ? "error=\"invalid_token\"" : null);
+            writeOAuthChallenge(request, response, "signature_invalid".equals(code) ? "error=\"invalid_token\"" : null);
         }
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding("UTF-8");
@@ -284,7 +328,7 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
      * Adds the RFC 6750 / RFC 9728 {@code resource_metadata} parameter so OAuth-capable MCP
      * clients know where to fetch protected-resource metadata and start identity linking.
      */
-    private void writeOAuthChallenge(HttpServletResponse response, String errorParam) {
+    private void writeOAuthChallenge(HttpServletRequest request, HttpServletResponse response, String errorParam) {
         String issuer = UcpOAuthSettings.originOf(properties != null ? properties.restEndpoint() : null);
         StringBuilder challenge = new StringBuilder("Bearer");
         if (errorParam != null && !errorParam.isBlank()) {
@@ -296,7 +340,9 @@ public class UcpAgentAuthenticationFilter extends OncePerRequestFilter {
             }
             challenge.append(" realm=\"").append(issuer).append('"')
                     .append(", resource_metadata=\"").append(issuer)
-                    .append("/.well-known/oauth-protected-resource\"");
+                    .append("/.well-known/oauth-protected-resource")
+                    .append(UcpOAuthSettings.resourcePathFor(UcpOAuthBearerFilter.pathWithinApplication(request)))
+                    .append('"');
         }
         response.setHeader("WWW-Authenticate", challenge.toString());
     }

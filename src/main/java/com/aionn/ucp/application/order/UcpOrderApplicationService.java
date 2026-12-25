@@ -77,7 +77,22 @@ public class UcpOrderApplicationService {
                         "error", "$.id"));
 
         verifyOwnership(snapshot.userId(), authenticatedUserId);
+        return buildOrder(orderId, snapshot);
+    }
 
+    /**
+     * The order entity sent in order event webhooks: the same snapshot Get Order returns, built for
+     * the platform the order's checkout was completed by (no buyer check; the caller is the
+     * business itself).
+     */
+    public Optional<UcpOrderResponse> orderForEvent(String orderId) {
+        if (orderId == null || orderId.isBlank()) {
+            return Optional.empty();
+        }
+        return orderSnapshotPort.findOrderById(orderId).map(snapshot -> buildOrder(orderId, snapshot));
+    }
+
+    private UcpOrderResponse buildOrder(String orderId, OrderSnapshotQueryPort.OrderSnapshot snapshot) {
         Optional<UcpCheckoutSession> session = sessionPort.findByOrderId(orderId);
         String checkoutId = session.map(UcpCheckoutSession::id).orElse("chk_" + orderId);
         UcpPostalAddressDto destination = session.map(s -> mapBuyerAddress(s.buyer()))
@@ -93,7 +108,7 @@ public class UcpOrderApplicationService {
         String permalinkUrl = protocolPolicy.storefrontBaseUrl() + "/orders/" + orderId;
 
         UcpOrderResponse response = new UcpOrderResponse(
-                UcpResponseMetadata.success(UcpProtocolConstants.VERSION),
+                UcpResponseMetadata.success(UcpProtocolConstants.VERSION, "dev.ucp.shopping.order"),
                 snapshot.orderId(),
                 label,
                 checkoutId,

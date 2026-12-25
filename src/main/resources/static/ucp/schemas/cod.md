@@ -1,6 +1,6 @@
 # Aionn Cash on Delivery Payment Handler
 
-Handler name: `vn.id.tuantranpro.api.cod`
+Handler name: `vn.id.tuantranpro.cod`
 
 Cash on delivery requires no credential. The platform submits a selected
 instrument with `handler_id: "cod"` and `type: "cash"` in

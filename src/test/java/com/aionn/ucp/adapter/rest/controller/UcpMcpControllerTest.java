@@ -108,9 +108,21 @@ class UcpMcpControllerTest {
         return mapper.readTree(mapper.writeValueAsString(responseBody));
     }
 
+    private static final String AGENT_PROFILE = "https://agent.example/.well-known/ucp";
+
+    /** Adds the {@code meta["ucp-agent"]} every UCP tool call carries, unless the test sets its own meta. */
+    private String withAgentMeta(String argumentsJson) throws Exception {
+        JsonNode arguments = mapper.readTree(argumentsJson);
+        if (arguments instanceof com.fasterxml.jackson.databind.node.ObjectNode object && !object.has("meta")) {
+            object.putObject("meta").putObject("ucp-agent").put("profile", AGENT_PROFILE);
+            return mapper.writeValueAsString(object);
+        }
+        return argumentsJson;
+    }
+
     private JsonNode callTool(String name, String argumentsJson) throws Exception {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\""
-                + name + "\",\"arguments\":" + argumentsJson + "}}";
+                + name + "\",\"arguments\":" + withAgentMeta(argumentsJson) + "}}";
         JsonNode response = post(body);
         return response.path("result");
     }
@@ -204,7 +216,8 @@ class UcpMcpControllerTest {
                 List.of(new SimpleGrantedAuthority(UcpOAuthBearerFilter.ROLE_UCP_OAUTH))));
         request.setAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS, Set.of("scope:basic"));
         String body = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"create_cart\","
-                + "\"arguments\":{\"line_items\":[]}}}";
+                + "\"arguments\":{\"line_items\":[],\"meta\":{\"ucp-agent\":{\"profile\":\"" + AGENT_PROFILE
+                + "\"}}}}}";
         try {
             org.assertj.core.api.Assertions.assertThatThrownBy(() -> controller.handle(body, authentication, request))
                     .isInstanceOf(UcpMcpController.OAuthScopeException.class);
@@ -214,7 +227,7 @@ class UcpMcpControllerTest {
             assertThat(response.getHeaders().getFirst("WWW-Authenticate"))
                     .contains("error=\"insufficient_scope\"")
                     .contains("scope=\"dev.ucp.shopping.cart:manage\"")
-                    .contains("resource_metadata=\"http://localhost:8080/.well-known/oauth-protected-resource\"");
+                    .contains("resource_metadata=\"http://localhost:8080/.well-known/oauth-protected-resource/ucp/mcp\"");
         } finally {
             SecurityContextHolder.clearContext();
         }
@@ -240,6 +253,9 @@ class UcpMcpControllerTest {
 
         request.setAttribute(UcpAgentAuthenticationFilter.ATTR_AGENT_PERMISSIONS, Set.of("PLACE_ORDERS"));
         when(checkoutService.completeCheckout(eq("chk_1"), any(), eq("user-1"))).thenReturn(null);
+        // complete_checkout is not retry-safe without an idempotency key.
+        request.addHeader("Idempotency-Key", "key-complete");
+        when(idempotencyStore.beginProcessing(anyString(), anyString(), any(Duration.class))).thenReturn(true);
         JsonNode executed = callTool("complete_checkout", args);
         assertThat(executed.path("isError").asBoolean()).isFalse();
         verify(checkoutService).completeCheckout(eq("chk_1"), any(), eq("user-1"));
@@ -310,8 +326,10 @@ class UcpMcpControllerTest {
 
         assertThat(result.path("isError").asBoolean()).isTrue();
         assertThat(result.at("/content/0/text").asText()).contains("checkout_not_found");
-        assertThat(result.at("/structuredContent/error/code").asText()).isEqualTo("checkout_not_found");
-        assertThat(result.at("/structuredContent/error/message").asText()).contains("chk_missing");
+        // Business errors carry the UCP error envelope (checkout/mcp.md).
+        assertThat(result.at("/structuredContent/ucp/status").asText()).isEqualTo("error");
+        assertThat(result.at("/structuredContent/messages/0/code").asText()).isEqualTo("checkout_not_found");
+        assertThat(result.at("/structuredContent/messages/0/content").asText()).contains("chk_missing");
     }
 
     @Test
@@ -420,10 +438,15 @@ class UcpMcpControllerTest {
         when(idempotencyStore.find(anyString())).thenReturn(Optional.empty());
         when(idempotencyStore.beginProcessing(anyString(), anyString(), any(Duration.class))).thenReturn(false);
 
-        JsonNode busy = callTool("create_cart", createCartArguments());
+        String body = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":"
+                + "\"create_cart\",\"arguments\":" + withAgentMeta(createCartArguments()) + "}}";
+        ResponseEntity<Object> response = controller.handle(body, authentication, request);
 
-        assertThat(busy.path("isError").asBoolean()).isTrue();
-        assertThat(busy.at("/content/0/text").asText()).contains("idempotency_conflict");
+        // A key already in flight is a JSON-RPC protocol error (-32000) over HTTP 409.
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        JsonNode busy = mapper.readTree(mapper.writeValueAsString(response.getBody()));
+        assertThat(busy.at("/error/code").asInt()).isEqualTo(-32000);
+        assertThat(busy.at("/error/message").asText()).contains("idempotency_conflict");
         verify(cartService, never()).createCart(any(), anyString());
     }
 

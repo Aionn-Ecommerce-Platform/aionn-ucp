@@ -235,16 +235,70 @@ class UcpCatalogApplicationServiceTest {
 
                 assertThat(response.products()).hasSize(1);
                 UcpProductDto product = response.products().get(0);
+                // Every variant names the requested id it resolved from: the product id reaches all
+                // of them, and the requested sku adds its own exact entry on that variant.
                 assertThat(product.variants()).hasSize(2);
 
-                // sku-1 matched requested id "prod-1-sku-1" directly -> "exact"
+                // sku-1 matched requested id "prod-1-sku-1" directly -> "exact", and the requested
+                // product id resolved to it first -> "featured"
                 UcpVariantDto v1 = product.variants().get(0);
-                assertThat(v1.inputs()).extracting(UcpInputCorrelationDto::match).contains("exact");
+                assertThat(v1.id()).isEqualTo("prod-1-sku-1");
+                assertThat(v1.inputs()).extracting(UcpInputCorrelationDto::id)
+                                .containsExactly("prod-1-sku-1", "prod-1");
+                assertThat(v1.inputs()).extracting(UcpInputCorrelationDto::match)
+                                .containsExactly("exact", "featured");
+                // sku-2 is only reached by the product id, as a non-featured variant.
+                UcpVariantDto v2 = product.variants().get(1);
+                assertThat(v2.inputs()).extracting(UcpInputCorrelationDto::id).containsExactly("prod-1");
+                assertThat(v2.inputs().get(0).match()).isEqualTo("exact");
 
                 // Warning message should be present for unknown-sku-99
                 assertThat(response.messages()).hasSize(1);
                 assertThat(response.messages().get(0).code()).isEqualTo("item_not_found");
                 assertThat(response.messages().get(0).content()).contains("unknown-sku-99");
+        }
+
+        @Test
+        void lookupCatalogBySkuReturnsOnlyThatVariantAndEveryVariantForAProductId() {
+                CatalogQueryPort.ProductView p1 = sampleProduct("prod-1", "Product One", BigDecimal.valueOf(50.00),
+                                BigDecimal.valueOf(60.00));
+                when(catalogQueryPort.lookupByProductOrSkuIds(any())).thenReturn(
+                                new CatalogQueryPort.LookupResult(List.of(p1), List.of()));
+
+                UcpProductDto bySku = service.lookupCatalog(
+                                new UcpCatalogLookupRequest(List.of("prod-1-sku-2"), null, null, null, null))
+                                .products().get(0);
+                assertThat(bySku.variants()).extracting(UcpVariantDto::id).containsExactly("prod-1-sku-2");
+                assertThat(bySku.variants().get(0).inputs()).extracting(UcpInputCorrelationDto::match)
+                                .containsExactly("exact");
+
+                UcpProductDto byProduct = service.lookupCatalog(
+                                new UcpCatalogLookupRequest(List.of("prod-1"), null, null, null, null))
+                                .products().get(0);
+                assertThat(byProduct.variants()).extracting(UcpVariantDto::id)
+                                .containsExactly("prod-1-sku-1", "prod-1-sku-2");
+                assertThat(byProduct.variants()).allSatisfy(v -> assertThat(v.inputs())
+                                .extracting(UcpInputCorrelationDto::id).containsExactly("prod-1"));
+                assertThat(byProduct.variants().get(0).inputs().get(0).match()).isEqualTo("featured");
+                assertThat(byProduct.variants().get(1).inputs().get(0).match()).isEqualTo("exact");
+        }
+
+        @Test
+        void getProductByVariantIdFeaturesThatVariantFirst() {
+                CatalogQueryPort.ProductView p1 = sampleProduct("prod-1", "Product One", BigDecimal.valueOf(50.00),
+                                BigDecimal.valueOf(60.00));
+                when(catalogQueryPort.findByProductOrSkuId("prod-1-sku-2")).thenReturn(Optional.of(p1));
+
+                UcpProductDetailResponse response = service.getProduct(new UcpProductDetailRequest(
+                                "prod-1-sku-2", null, null, null, null, null, null));
+                assertThat(response.product().variants()).extracting(UcpVariantDto::id)
+                                .containsExactly("prod-1-sku-2", "prod-1-sku-1");
+
+                // A product id (or an unknown id) leaves the store's order untouched.
+                when(catalogQueryPort.findByProductOrSkuId("prod-1")).thenReturn(Optional.of(p1));
+                assertThat(service.getProduct(new UcpProductDetailRequest(
+                                "prod-1", null, null, null, null, null, null)).product().variants())
+                                .extracting(UcpVariantDto::id).containsExactly("prod-1-sku-1", "prod-1-sku-2");
         }
 
         @Test
