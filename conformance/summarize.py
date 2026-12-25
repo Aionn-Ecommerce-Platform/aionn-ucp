@@ -6,7 +6,8 @@ from collections import Counter
 
 sys.stdout.reconfigure(encoding='utf-8')
 path = sys.argv[1]
-lines = open(path, encoding='utf-8', errors='replace').read().splitlines()
+# NOSONAR: a local developer helper; the path is the run log the developer names on their own machine.
+lines = open(path, encoding='utf-8', errors='replace').read().splitlines()  # NOSONAR
 items = []
 i = 0
 while i < len(lines):
