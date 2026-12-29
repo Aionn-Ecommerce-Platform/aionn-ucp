@@ -106,6 +106,26 @@ class UcpStripePaymentFlowTest {
         return Map.of("instruments", List.of(instrument));
     }
 
+    private static final Map<String, Object> READY_BUYER = Map.of(
+            "email", "buyer@example.com", "first_name", "Test", "last_name", "Buyer");
+
+    private static Map<String, Object> readyFulfillment() {
+        return Map.of("methods", List.of(Map.of(
+                "id", "method_1",
+                "type", "shipping",
+                "selected_destination_id", "dest-1",
+                "destinations", List.of(Map.of(
+                        "id", "dest-1",
+                        "type", "shipping_address",
+                        "first_name", "Jane",
+                        "last_name", "Doe",
+                        "phone_number", "+84900000000",
+                        "street_address", "123 Le Loi",
+                        "address_locality", "Ben Nghe",
+                        "address_region", "Ho Chi Minh",
+                        "address_country", "VN")))));
+    }
+
     private static UcpCheckoutRequest requestWithPayment(Map<String, Object> payment) {
         return new UcpCheckoutRequest(
                 null,
@@ -113,10 +133,10 @@ class UcpStripePaymentFlowTest {
                         "li_1",
                         new com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest("sku-1"),
                         1)),
-                null,
+                READY_BUYER,
                 null,
                 payment,
-                null,
+                readyFulfillment(),
                 null);
     }
 
@@ -259,7 +279,7 @@ class UcpStripePaymentFlowTest {
                         "li_1",
                         new com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest("sku-1"),
                         1)),
-                null, null, null, null, null);
+                READY_BUYER, null, null, readyFulfillment(), null);
         UcpCheckoutResponse created = service.createCheckout(create, "user-1");
         Map<String, Object> codPayment = Map.of("instruments", List.of(Map.of(
                 "id", "instr_cod",
@@ -401,7 +421,7 @@ class UcpStripePaymentFlowTest {
                         "li_1",
                         new com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest("sku-1"),
                         1)),
-                null,
+                READY_BUYER,
                 null,
                 null,
                 fulfillment,

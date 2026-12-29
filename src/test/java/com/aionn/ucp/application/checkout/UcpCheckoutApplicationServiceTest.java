@@ -8,6 +8,7 @@ import com.aionn.ucp.application.port.out.commerce.AddressLookupPort;
 
 import org.mockito.Mockito;
 
+import com.aionn.ucp.adapter.rest.dto.UcpMessage;
 import com.aionn.ucp.adapter.rest.dto.cart.request.UcpItemRequest;
 import com.aionn.ucp.adapter.rest.dto.cart.request.UcpLineItemRequest;
 import com.aionn.ucp.adapter.rest.dto.checkout.request.UcpCheckoutRequest;
@@ -403,8 +404,9 @@ class UcpCheckoutApplicationServiceTest {
         @Test
         void completeCheckoutPlacesOrderAndReturnsCompletedSession() {
                 UcpCheckoutSession session = new UcpCheckoutSession(
-                                "chk-complete", "user-1", null, "incomplete", "USD", Map.of("sku-1", 2), null, null,
-                                null, now, now, now.plusSeconds(3600));
+                                "chk-complete", "user-1", null, "incomplete", "USD", Map.of("sku-1", 2),
+                                readyBuyer(), null, null, now, now, now.plusSeconds(3600),
+                                Map.of(), null, readyFulfillment(), List.of(), 1L);
                 sessionPort.save(session);
 
                 PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
@@ -565,7 +567,8 @@ class UcpCheckoutApplicationServiceTest {
         void completeCheckoutCapturesPlacedOrderLinePricesInSnapshot() {
                 UcpCheckoutSession session = new UcpCheckoutSession(
                                 "chk-placed-prices", "user-1", null, "incomplete", "USD", Map.of("sku-1", 2),
-                                null, null, null, now, now, now.plusSeconds(3600), Map.of("sku-1", 1000L));
+                                readyBuyer(), null, null, now, now, now.plusSeconds(3600), Map.of("sku-1", 1000L),
+                                null, readyFulfillment(), List.of(), 1L);
                 sessionPort.save(session);
 
                 PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
@@ -629,7 +632,8 @@ class UcpCheckoutApplicationServiceTest {
 
                 UcpCheckoutSession session = new UcpCheckoutSession(
                                 "chk-res-fail", "user-1", null, "incomplete", "USD", Map.of("sku-1", 1),
-                                null, null, null, now, now, now.plusSeconds(3600), Map.of(), 1L);
+                                readyBuyer(), null, null, now, now, now.plusSeconds(3600), Map.of(), null,
+                                readyFulfillment(), List.of(), 1L);
                 when(mockPort.findById("chk-res-fail"))
                                 .thenReturn(Optional.of(session))
                                 .thenReturn(Optional.empty());
@@ -660,7 +664,8 @@ class UcpCheckoutApplicationServiceTest {
 
                 UcpCheckoutSession session = new UcpCheckoutSession(
                                 "chk-recover", "user-1", null, "incomplete", "USD", Map.of("sku-1", 1),
-                                null, null, null, now, now, now.plusSeconds(3600), Map.of(), 1L);
+                                readyBuyer(), null, null, now, now, now.plusSeconds(3600), Map.of(), null,
+                                readyFulfillment(), List.of(), 1L);
                 UcpCheckoutSession completingSession = session.withCompleting(now);
 
                 when(mockPort.findById("chk-recover"))
@@ -748,8 +753,8 @@ class UcpCheckoutApplicationServiceTest {
 
                 UcpCheckoutSession session = new UcpCheckoutSession(
                                 "chk-full", "user-1", null, "incomplete", "VND", Map.of("sku-1", 1),
-                                null, null, null, now, now, now.plusSeconds(3600), Map.of("sku-1", 5000L),
-                                payment, fulfillment, List.of("SAVE10"), 1L);
+                                readyBuyer(), null, null, now, now, now.plusSeconds(3600),
+                                Map.of("sku-1", 5000L), payment, fulfillment, List.of("SAVE10"), 1L);
                 sessionPort.save(session);
 
                 PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
@@ -778,36 +783,34 @@ class UcpCheckoutApplicationServiceTest {
         }
 
         @Test
-        void completeCheckoutFallsBackToCodAndNullAddressWithoutPaymentOrFulfillment() {
+        void completeCheckoutRejectsMissingShippingDestination() {
                 UcpCheckoutSession session = new UcpCheckoutSession(
                                 "chk-cod", "user-1", null, "incomplete", "USD", Map.of("sku-1", 1),
-                                null, null, null, now, now, now.plusSeconds(3600), Map.of("sku-1", 1000L));
+                                readyBuyer(), null, null, now, now, now.plusSeconds(3600),
+                                Map.of("sku-1", 1000L), null, null, List.of(), 1L);
                 sessionPort.save(session);
 
                 PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
                                 "sku-1", "m-1", BigDecimal.valueOf(10.00), "USD", true);
                 when(pricingPort.resolvePricing(List.of("sku-1"))).thenReturn(Map.of("sku-1", pricing));
 
-                OrderPlacementPort.PlacedOrder placed = new OrderPlacementPort.PlacedOrder(
-                                "ord-cod-1", 1000L, "USD", "PENDING", Map.of());
-                when(orderPlacementPort.placeHeadless(any())).thenReturn(placed);
-
-                service.completeCheckout("chk-cod", codRequest(), "user-1");
-
-                verify(orderPlacementPort).placeHeadless(argThat(cmd -> {
-                        OrderPlacementPort.PlaceCommand c = (OrderPlacementPort.PlaceCommand) cmd;
-                        return "cod".equals(c.paymentMethodId())
-                                        && c.shippingAddress() == null
-                                        && c.voucherCode() == null;
-                }));
+                assertThatThrownBy(() -> service.completeCheckout("chk-cod", codRequest(), "user-1"))
+                                .isInstanceOf(UcpProtocolException.class)
+                                .satisfies(ex -> {
+                                        UcpProtocolException ucpEx = (UcpProtocolException) ex;
+                                        assertThat(ucpEx.getStatusCode()).isEqualTo(400);
+                                        assertThat(ucpEx.getErrorCode()).isEqualTo("missing");
+                                        assertThat(ucpEx.getMessage()).contains("shipping destination");
+                                });
+                Mockito.verify(orderPlacementPort, Mockito.never()).placeHeadless(any());
         }
 
         @Test
         void completeCheckoutResolvesVietnamAddressNamesToCodes() {
                 UcpCheckoutSession session = new UcpCheckoutSession(
                                 "chk-addr", "user-1", null, "incomplete", "VND", Map.of("sku-1", 1),
-                                null, null, null, now, now, now.plusSeconds(3600), Map.of("sku-1", 5000L),
-                                null,
+                                readyBuyer(), null, null, now, now, now.plusSeconds(3600),
+                                Map.of("sku-1", 5000L), null,
                                 Map.of("methods", List.of(Map.of(
                                                 "type", "shipping",
                                                 "destinations", List.of(Map.of(
@@ -818,7 +821,7 @@ class UcpCheckoutApplicationServiceTest {
                                                                 "address_locality", "Ben Nghe",
                                                                 "address_region", "Ho Chi Minh",
                                                                 "address_country", "VN"))))),
-                                null, 1L);
+                                List.of(), 1L);
                 sessionPort.save(session);
 
                 PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
@@ -850,15 +853,15 @@ class UcpCheckoutApplicationServiceTest {
         void completeCheckoutRejectsUnresolvableVietnamAddress() {
                 UcpCheckoutSession session = new UcpCheckoutSession(
                                 "chk-bad-addr", "user-1", null, "incomplete", "VND", Map.of("sku-1", 1),
-                                null, null, null, now, now, now.plusSeconds(3600), Map.of("sku-1", 5000L),
-                                null,
+                                readyBuyer(), null, null, now, now, now.plusSeconds(3600),
+                                Map.of("sku-1", 5000L), null,
                                 Map.of("methods", List.of(Map.of(
                                                 "type", "shipping",
                                                 "destinations", List.of(Map.of(
                                                                 "address_locality", "Unknown",
                                                                 "address_region", "Unknown",
                                                                 "address_country", "VN"))))),
-                                null, 1L);
+                                List.of(), 1L);
                 sessionPort.save(session);
 
                 PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
@@ -876,6 +879,151 @@ class UcpCheckoutApplicationServiceTest {
                                 .isInstanceOf(UcpProtocolException.class)
                                 .satisfies(ex -> assertThat(((UcpProtocolException) ex).getStatusCode()).isEqualTo(400));
         }
+        @Test
+        void createCheckoutWithShippingIsReadyForComplete() {
+                UcpCheckoutRequest request = new UcpCheckoutRequest(
+                                null,
+                                List.of(new UcpLineItemRequest("li_1", new UcpItemRequest("sku-1"), 1)),
+                                readyBuyer(), null, null, readyFulfillment(), null);
+
+                PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
+                                "sku-1", "m-1", BigDecimal.valueOf(10.00), "USD", true);
+                when(pricingPort.resolvePricing(List.of("sku-1"))).thenReturn(Map.of("sku-1", pricing));
+
+                UcpCheckoutResponse response = service.createCheckout(request, "user-1");
+
+                assertThat(response.status()).isEqualTo("ready_for_complete");
+                assertThat(response.messages()).isNull();
+                assertThat(response.continueUrl()).isNull();
+        }
+
+        @Test
+        void createCheckoutWithoutBuyerButWithShippingIsReadyForComplete() {
+                UcpCheckoutRequest requestWithoutBuyer = new UcpCheckoutRequest(
+                                null,
+                                List.of(new UcpLineItemRequest("li_1", new UcpItemRequest("sku-1"), 1)),
+                                null, null, null, readyFulfillment(), null);
+
+                PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
+                                "sku-1", "m-1", BigDecimal.valueOf(10.00), "USD", true);
+                when(pricingPort.resolvePricing(List.of("sku-1"))).thenReturn(Map.of("sku-1", pricing));
+
+                assertThat(service.createCheckout(requestWithoutBuyer, "user-1").status())
+                                .isEqualTo("ready_for_complete");
+        }
+
+        @Test
+        void createCheckoutMissingShippingStaysIncomplete() {
+                UcpCheckoutRequest requestWithoutShipping = new UcpCheckoutRequest(
+                                null,
+                                List.of(new UcpLineItemRequest("li_1", new UcpItemRequest("sku-1"), 1)),
+                                readyBuyer(), null, null, null, null);
+
+                PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
+                                "sku-1", "m-1", BigDecimal.valueOf(10.00), "USD", true);
+                when(pricingPort.resolvePricing(List.of("sku-1"))).thenReturn(Map.of("sku-1", pricing));
+
+                assertThat(service.createCheckout(requestWithoutShipping, "user-1").status())
+                                .isEqualTo("incomplete");
+        }
+
+        @Test
+        void updateCheckoutWithBuyerAndShippingBecomesReadyForComplete() {
+                UcpCheckoutSession session = new UcpCheckoutSession(
+                                "chk-ready", "user-1", null, "incomplete", "USD", Map.of("sku-1", 1),
+                                null, null, null, now, now, now.plusSeconds(3600));
+                sessionPort.save(session);
+
+                UcpCheckoutRequest request = new UcpCheckoutRequest(
+                                null,
+                                List.of(new UcpLineItemRequest("li_1", new UcpItemRequest("sku-1"), 2)),
+                                readyBuyer(), null, null, readyFulfillment(), null);
+
+                PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
+                                "sku-1", "m-1", BigDecimal.valueOf(10.00), "USD", true);
+                when(pricingPort.resolvePricing(List.of("sku-1"))).thenReturn(Map.of("sku-1", pricing));
+
+                UcpCheckoutResponse response = service.updateCheckout("chk-ready", request, "user-1");
+
+                assertThat(response.status()).isEqualTo("ready_for_complete");
+        }
+
+        @Test
+        void outOfStockCheckoutRequiresEscalationWithContinueUrlAndRejectsComplete() {
+                UcpCheckoutSession session = new UcpCheckoutSession(
+                                "chk-oos", "user-1", null, "incomplete", "USD", Map.of("sku-1", 1),
+                                readyBuyer(), null, null, now, now, now.plusSeconds(3600),
+                                Map.of("sku-1", 1000L), null, readyFulfillment(), List.of(), 1L);
+                sessionPort.save(session);
+
+                PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
+                                "sku-1", "m-1", BigDecimal.valueOf(10.00), "USD", true);
+                when(pricingPort.resolvePricing(List.of("sku-1"))).thenReturn(Map.of("sku-1", pricing));
+                when(catalogQueryPort.findByProductOrSkuId("sku-1")).thenReturn(Optional.of(
+                                new CatalogQueryPort.ProductView("p-1", "Unavailable Item", "desc", List.of(),
+                                                List.of(new CatalogQueryPort.VariantView("sku-1", "Default",
+                                                                BigDecimal.TEN, "USD", false, Map.of())))));
+
+                UcpCheckoutResponse response = service.getCheckout("chk-oos", "user-1");
+
+                assertThat(response.status()).isEqualTo("requires_escalation");
+                assertThat(response.continueUrl())
+                                .isEqualTo("https://aionn.vn/checkout-sessions/chk-oos");
+                assertThat(response.messages()).hasSize(1);
+                assertThat(response.messages().get(0).code()).isEqualTo("out_of_stock");
+                assertThat(response.messages().get(0).severity())
+                                .isEqualTo(UcpMessage.SEVERITY_REQUIRES_BUYER_INPUT);
+
+                assertThatThrownBy(() -> service.completeCheckout("chk-oos", codRequest(), "user-1"))
+                                .isInstanceOf(UcpProtocolException.class)
+                                .satisfies(ex -> {
+                                        UcpProtocolException ucpEx = (UcpProtocolException) ex;
+                                        assertThat(ucpEx.getStatusCode()).isEqualTo(409);
+                                        assertThat(ucpEx.getErrorCode()).isEqualTo("requires_escalation");
+                                });
+                Mockito.verify(orderPlacementPort, Mockito.never()).placeHeadless(any());
+        }
+
+        @Test
+        void internalCompletingStatusIsExposedAsCompleteInProgress() {
+                UcpCheckoutSession session = new UcpCheckoutSession(
+                                "chk-completing", "user-1", null, "completing", "USD", Map.of("sku-1", 1),
+                                readyBuyer(), null, null, now, now, now.plusSeconds(3600),
+                                Map.of("sku-1", 1000L), null, readyFulfillment(), List.of(), 1L);
+                sessionPort.save(session);
+
+                UcpCheckoutResponse read = service.getCheckout("chk-completing", "user-1");
+
+                assertThat(read.status()).isEqualTo("complete_in_progress");
+                verify(schemaValidator).validate(any(), any());
+
+                UcpCheckoutResponse replay = service.completeCheckout("chk-completing", codRequest(), "user-1");
+
+                assertThat(replay.status()).isEqualTo("complete_in_progress");
+                Mockito.verify(orderPlacementPort, Mockito.never()).placeHeadless(any());
+        }
+
+        private static Map<String, Object> readyBuyer() {
+                return Map.of("email", "buyer@example.com", "first_name", "Test", "last_name", "Buyer");
+        }
+
+        private static Map<String, Object> readyFulfillment() {
+                return Map.of("methods", List.of(Map.of(
+                                "id", "method_1",
+                                "type", "shipping",
+                                "selected_destination_id", "dest-1",
+                                "destinations", List.of(Map.of(
+                                                "id", "dest-1",
+                                                "type", "shipping_address",
+                                                "first_name", "Jane",
+                                                "last_name", "Doe",
+                                                "phone_number", "+84900000000",
+                                                "street_address", "123 Le Loi",
+                                                "address_locality", "Ben Nghe",
+                                                "address_region", "Ho Chi Minh",
+                                                "address_country", "VN")))));
+        }
+
         private UcpCheckoutRequest codRequest() {
                 Map<String, Object> instrument = Map.of(
                                 "id", "instr_cod",

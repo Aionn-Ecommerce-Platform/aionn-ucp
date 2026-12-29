@@ -70,6 +70,12 @@ public class UcpCheckoutApplicationService {
     private static final String INTERNAL_ACTION_KIND = "_ucp_action_kind";
     private static final String ACTION_KIND_THREE_DS = "three_ds";
     private static final String ACTION_KIND_REDIRECT = "redirect";
+    private static final String STATUS_INCOMPLETE = "incomplete";
+    private static final String STATUS_REQUIRES_ESCALATION = "requires_escalation";
+    private static final String STATUS_READY_FOR_COMPLETE = "ready_for_complete";
+    private static final String STATUS_COMPLETE_IN_PROGRESS = "complete_in_progress";
+    private static final String STATUS_COMPLETED = "completed";
+    private static final String STATUS_CANCELED = "canceled";
 
     private final UcpCheckoutSessionPort sessionPort;
     private final CartOperationsPort cartPort;
@@ -99,10 +105,6 @@ public class UcpCheckoutApplicationService {
     public void setOrderCreatedNotifier(
             com.aionn.ucp.application.port.out.UcpOrderCreatedNotifierPort orderCreatedNotifier) {
         this.orderCreatedNotifier = orderCreatedNotifier;
-    }
-
-    private static boolean isGuest(String userId) {
-        return userId == null || userId.startsWith("ucp:guest:");
     }
 
     private void announceOrderCreated(UcpCheckoutSession completed) {
@@ -446,8 +448,12 @@ public class UcpCheckoutApplicationService {
                 return response;
             }
 
-            if (existing.isCompleteInProgress()) {
-                UcpCheckoutSession refreshed = refreshPendingPayment(existing, now);
+            if (existing.isCompleteInProgress() || existing.isCompleting()) {
+                // 'completing' is an internal durable reservation; never expose it or start
+                // another completion while the accepted request is still in flight.
+                UcpCheckoutSession refreshed = existing.isCompleteInProgress()
+                        ? refreshPendingPayment(existing, now)
+                        : existing;
                 if (refreshed.isCompleted()) {
                     UcpCheckoutResponse response = buildCheckoutResponse(refreshed);
                     validateResponseSchema(response);
@@ -509,12 +515,12 @@ public class UcpCheckoutApplicationService {
             }
 
             ValidatedPricing validated = validateItemsAndDeterminePricing(effective.items());
-            if (isGuest(effective.userId()) && resolveShippingAddress(effective) == null) {
-                // Every order ships. A signed-in buyer falls back to the saved default address; a guest
-                // has none, so refuse before any order exists instead of failing inside placement.
-                throw new UcpProtocolException(400, "missing",
-                        "A shipping destination is required: select one under fulfillment.methods",
-                        UcpMessage.SEVERITY_REQUIRES_BUYER_INPUT, "$.fulfillment");
+            // Complete Checkout only accepts a checkout that is publicly ready_for_complete
+            // (checkout/index.md, Status Values; Complete Checkout). Required information and
+            // blocking messages are evaluated with the same derivation used for responses.
+            UcpCheckoutResponse readiness = buildCheckoutResponse(effective);
+            if (!STATUS_READY_FOR_COMPLETE.equals(readiness.status())) {
+                throw notReadyToComplete(effective, readiness.status());
             }
 
             // Reserve a durable 'completing' state before invoking placeHeadless.
@@ -1144,6 +1150,84 @@ public class UcpCheckoutApplicationService {
         return clamped;
     }
 
+    /**
+     * Public checkout status per the UCP Checkout Status Lifecycle (checkout/index.md):
+     * terminal states stay terminal; accepted completion is complete_in_progress (the internal
+     * 'completing' reservation is mapped here and never exposed); messages with severity
+     * requires_buyer_input/requires_buyer_review escalate; missing required information or
+     * recoverable errors keep the session incomplete; otherwise it is ready_for_complete.
+     */
+    private String derivePublicStatus(UcpCheckoutSession session, List<UcpMessage> messages) {
+        if (session.isCompleted()) {
+            return STATUS_COMPLETED;
+        }
+        if (session.isCanceled()) {
+            return STATUS_CANCELED;
+        }
+        if (session.isCompleting() || session.isCompleteInProgress()) {
+            return STATUS_COMPLETE_IN_PROGRESS;
+        }
+        boolean requiresEscalation = messages.stream().anyMatch(message ->
+                UcpMessage.SEVERITY_REQUIRES_BUYER_INPUT.equals(message.severity())
+                        || UcpMessage.SEVERITY_REQUIRES_BUYER_REVIEW.equals(message.severity()));
+        if (requiresEscalation) {
+            return STATUS_REQUIRES_ESCALATION;
+        }
+        boolean hasBlockingError = messages.stream()
+                .anyMatch(message -> "error".equalsIgnoreCase(message.type()));
+        if (hasBlockingError || !hasRequiredCheckoutInfo(session)) {
+            return STATUS_INCOMPLETE;
+        }
+        return STATUS_READY_FOR_COMPLETE;
+    }
+
+    /** Every order ships: line items and a selected shipping destination are the required checkout data. */
+    private boolean hasRequiredCheckoutInfo(UcpCheckoutSession session) {
+        return session.items() != null && !session.items().isEmpty()
+                && hasShippingDestination(session);
+    }
+
+    private boolean hasShippingDestination(UcpCheckoutSession session) {
+        Map<String, Object> fulfillment = session.fulfillment();
+        if (fulfillment == null || !(fulfillment.get("methods") instanceof List<?> methods)) {
+            return false;
+        }
+        for (Object entry : methods) {
+            if (!(entry instanceof Map<?, ?> values)) {
+                continue;
+            }
+            Map<String, Object> method = stringKeyedMap(values);
+            if (method.get("type") instanceof String type && "shipping".equalsIgnoreCase(type)
+                    && pickDestination(method) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private UcpProtocolException notReadyToComplete(UcpCheckoutSession session, String publicStatus) {
+        if (STATUS_REQUIRES_ESCALATION.equals(publicStatus)) {
+            return new UcpProtocolException(409, "requires_escalation",
+                    "Checkout requires buyer input before completion; hand off via continue_url",
+                    UcpMessage.SEVERITY_REQUIRES_BUYER_INPUT, PATH_STATUS);
+        }
+        if (!hasShippingDestination(session)) {
+            return new UcpProtocolException(400, "missing",
+                    "A shipping destination is required: select one under fulfillment.methods",
+                    UcpMessage.SEVERITY_REQUIRES_BUYER_INPUT, "$.fulfillment");
+        }
+        return new UcpProtocolException(400, "invalid_state",
+                "Cannot complete checkout session in status: " + publicStatus, SEVERITY_ERROR, PATH_STATUS);
+    }
+
+    private String checkoutHandoffUrl(String checkoutId) {
+        String base = protocolPolicy.storefrontBaseUrl();
+        if (base == null || base.isBlank()) {
+            base = "https://aionn.vn";
+        }
+        return base.replaceAll("/+$", "") + "/checkout-sessions/" + checkoutId;
+    }
+
     private UcpCheckoutResponse buildCheckoutResponse(UcpCheckoutSession session) {
         return buildCheckoutResponse(session, List.of());
     }
@@ -1242,6 +1326,8 @@ public class UcpCheckoutApplicationService {
         UcpResponseMetadata ucpMetadata = UcpResponseMetadata.checkoutSuccess(
                 UcpProtocolConstants.VERSION, paymentHandlerEnvironment, mockPaymentHandlerEnabled);
 
+        String publicStatus = derivePublicStatus(session, messages);
+
         Map<String, List<Map<String, Object>>> actions = null;
         String continueUrl = null;
         if (session.isCompleteInProgress()) {
@@ -1264,6 +1350,11 @@ public class UcpCheckoutApplicationService {
                     actions.put(THREE_DS_ACTION, List.of(instance));
                 }
             }
+        }
+        if (STATUS_REQUIRES_ESCALATION.equals(publicStatus) && continueUrl == null) {
+            // Businesses MUST provide continue_url when returning requires_escalation
+            // (checkout/index.md, Continue URL): hand off to the storefront checkout UI.
+            continueUrl = checkoutHandoffUrl(session.id());
         }
 
         Map<String, Object> discounts = null;
@@ -1299,7 +1390,7 @@ public class UcpCheckoutApplicationService {
         return new UcpCheckoutResponse(
                 ucpMetadata,
                 session.id(),
-                session.status(),
+                publicStatus,
                 session.currency(),
                 lineItemResponses,
                 checkoutTotals,
