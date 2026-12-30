@@ -15,6 +15,7 @@ import com.aionn.ucp.adapter.rest.dto.checkout.request.UcpCheckoutRequest;
 import com.aionn.ucp.adapter.rest.dto.checkout.response.UcpCheckoutResponse;
 import com.aionn.ucp.application.TestUcpProtocolPolicy;
 import com.aionn.ucp.application.port.out.UcpCheckoutSessionPort;
+import com.aionn.ucp.application.port.out.UcpOrderCreatedNotifierPort;
 import com.aionn.ucp.application.port.out.UcpSchemaValidationPort;
 import com.aionn.ucp.domain.exception.UcpProtocolException;
 import com.aionn.ucp.domain.model.UcpCheckoutSession;
@@ -37,6 +38,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -878,6 +881,71 @@ class UcpCheckoutApplicationServiceTest {
                 assertThatThrownBy(() -> resolvedService.completeCheckout("chk-bad-addr", codRequest(), "user-1"))
                                 .isInstanceOf(UcpProtocolException.class)
                                 .satisfies(ex -> assertThat(((UcpProtocolException) ex).getStatusCode()).isEqualTo(400));
+                assertThat(sessionPort.findById("chk-bad-addr").orElseThrow().status()).isEqualTo("incomplete");
+                Mockito.verify(orderPlacementPort, Mockito.never()).placeHeadless(any());
+        }
+
+        @Test
+        void abandonedCompletingReservationIsResumedUsingCheckoutIdIdempotencyKey() {
+                Instant reservedAt = now.minusSeconds(300);
+                UcpCheckoutSession stale = new UcpCheckoutSession(
+                                "chk-abandoned", "user-1", null, "completing", "USD", Map.of("sku-1", 1),
+                                readyBuyer(), null, null, reservedAt, reservedAt, now.plusSeconds(3600),
+                                Map.of("sku-1", 1000L), null, readyFulfillment(), List.of(), 2L);
+                sessionPort.save(stale);
+
+                PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
+                                "sku-1", "m-1", BigDecimal.valueOf(10.00), "USD", true);
+                when(pricingPort.resolvePricing(List.of("sku-1"))).thenReturn(Map.of("sku-1", pricing));
+                when(orderPlacementPort.placeHeadless(any())).thenReturn(new OrderPlacementPort.PlacedOrder(
+                                "ord-abandoned", 1000L, "USD", "PENDING", Map.of()));
+
+                UcpCheckoutResponse response = service.completeCheckout("chk-abandoned", codRequest(), "user-1");
+
+                assertThat(response.status()).isEqualTo("completed");
+                assertThat(response.order().id()).isEqualTo("ord-abandoned");
+                verify(orderPlacementPort).placeHeadless(argThat(cmd ->
+                                cmd instanceof OrderPlacementPort.PlaceCommand command
+                                        && "chk-abandoned".equals(command.idempotencyKey())));
+                UcpCheckoutSession stored = sessionPort.findById("chk-abandoned").orElseThrow();
+                assertThat(stored.status()).isEqualTo("completed");
+                assertThat(stored.orderId()).isEqualTo("ord-abandoned");
+        }
+
+        @Test
+        void announcementFailureAfterPlacementAllowsImmediateIdempotentRetry() {
+                UcpOrderCreatedNotifierPort notifier = Mockito.mock(UcpOrderCreatedNotifierPort.class);
+                service.setOrderCreatedNotifier(notifier);
+                UcpCheckoutSession session = new UcpCheckoutSession(
+                                "chk-announce-retry", "user-1", null, "incomplete", "USD", Map.of("sku-1", 1),
+                                readyBuyer(), null, null, now, now, now.plusSeconds(3600),
+                                Map.of("sku-1", 1000L), null, readyFulfillment(), List.of(), 1L);
+                sessionPort.save(session);
+
+                PricingQueryPort.SkuPricing pricing = new PricingQueryPort.SkuPricing(
+                                "sku-1", "m-1", BigDecimal.valueOf(10.00), "USD", true);
+                when(pricingPort.resolvePricing(List.of("sku-1"))).thenReturn(Map.of("sku-1", pricing));
+                when(orderPlacementPort.placeHeadless(any())).thenReturn(new OrderPlacementPort.PlacedOrder(
+                                "ord-announce", 1000L, "USD", "PENDING", Map.of()));
+                doThrow(new IllegalStateException("Order ord-announce is not readable yet; retry to announce it"))
+                                .doNothing()
+                                .when(notifier).orderCreated(any());
+
+                assertThatThrownBy(() -> service.completeCheckout("chk-announce-retry", codRequest(), "user-1"))
+                                .hasMessageContaining("not readable yet");
+                UcpCheckoutSession reverted = sessionPort.findById("chk-announce-retry").orElseThrow();
+                assertThat(reverted.status()).isEqualTo("incomplete");
+                assertThat(reverted.orderId()).isEqualTo("ord-announce");
+
+                UcpCheckoutResponse retried = service.completeCheckout(
+                                "chk-announce-retry", codRequest(), "user-1");
+
+                assertThat(retried.status()).isEqualTo("completed");
+                assertThat(retried.order().id()).isEqualTo("ord-announce");
+                verify(notifier, times(2)).orderCreated(any());
+                verify(orderPlacementPort, times(2)).placeHeadless(argThat(cmd ->
+                                cmd instanceof OrderPlacementPort.PlaceCommand command
+                                        && "chk-announce-retry".equals(command.idempotencyKey())));
         }
         @Test
         void createCheckoutWithShippingIsReadyForComplete() {

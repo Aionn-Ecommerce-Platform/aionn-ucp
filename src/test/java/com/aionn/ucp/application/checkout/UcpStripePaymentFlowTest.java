@@ -5,6 +5,7 @@ import com.aionn.ucp.adapter.rest.dto.checkout.response.UcpCheckoutResponse;
 import com.aionn.ucp.application.TestUcpProtocolPolicy;
 import com.aionn.ucp.application.UcpPaymentHandlers;
 import com.aionn.ucp.application.port.out.UcpCheckoutSessionPort;
+import com.aionn.ucp.application.port.out.UcpOrderCreatedNotifierPort;
 import com.aionn.ucp.application.port.out.commerce.CartOperationsPort;
 import com.aionn.ucp.application.port.out.commerce.CatalogQueryPort;
 import com.aionn.ucp.application.port.out.commerce.CheckoutQuotePort;
@@ -12,6 +13,7 @@ import com.aionn.ucp.application.port.out.commerce.OrderPlacementPort;
 import com.aionn.ucp.application.port.out.commerce.PaymentInitiationPort;
 import com.aionn.ucp.application.port.out.commerce.PricingQueryPort;
 import com.aionn.ucp.application.port.out.commerce.SavedPaymentMethodQueryPort;
+import com.aionn.ucp.domain.model.UcpCheckoutSession;
 import com.aionn.ucp.infrastructure.persistence.InMemoryUcpCheckoutSessionAdapter;
 import com.aionn.ucp.infrastructure.schema.PinnedUcpSchemaValidator;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -36,7 +38,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -245,6 +249,72 @@ class UcpStripePaymentFlowTest {
 
         assertThat(completed.status()).isEqualTo("completed");
         assertThat(completed.order().id()).isEqualTo("ord-payretry");
+    }
+
+    @Test
+    void paymentRetryAfterPlacementReplaysPlacementBeforeStockGateEvenWhenCatalogReportsOutOfStock() {
+        UcpCheckoutRequest request = requestWithPayment(savedCardPayment(SAVED_METHOD_ID));
+        UcpCheckoutResponse created = service.createCheckout(request, "user-1");
+        when(orderPlacementPort.placeHeadless(any())).thenReturn(
+                new OrderPlacementPort.PlacedOrder("ord-oos-retry", 100L, "VND", "PENDING", Map.of()));
+        when(paymentInitiationPort.initiateSavedCardPayment(eq("ord-oos-retry"), eq("user-1"),
+                eq(SAVED_METHOD_ID), any(String.class), eq(created.id())))
+                .thenThrow(new IllegalStateException("payment gateway temporarily unavailable"))
+                .thenReturn(new PaymentInitiationPort.Result(
+                        "pay-oos-retry", "PAID", true, null, null, null, null));
+
+        assertThatThrownBy(() -> service.completeCheckout(created.id(), request, "user-1"))
+                .hasMessageContaining("temporarily unavailable");
+        UcpCheckoutSession reverted = sessionPort.findById(created.id()).orElseThrow();
+        assertThat(reverted.status()).isEqualTo("incomplete");
+        assertThat(reverted.orderId()).isEqualTo("ord-oos-retry");
+
+        when(catalogQueryPort.findByProductOrSkuId("sku-1")).thenReturn(Optional.of(
+                new CatalogQueryPort.ProductView("p-1", "Unavailable Item", "desc", List.of(),
+                        List.of(new CatalogQueryPort.VariantView("sku-1", "Default",
+                                BigDecimal.TEN, "VND", false, Map.of())))));
+
+        UcpCheckoutResponse completed = service.completeCheckout(created.id(), request, "user-1");
+
+        assertThat(completed.status()).isEqualTo("completed");
+        assertThat(completed.order().id()).isEqualTo("ord-oos-retry");
+        verify(orderPlacementPort, times(2)).placeHeadless(argThat(cmd ->
+                cmd instanceof OrderPlacementPort.PlaceCommand c
+                        && created.id().equals(c.idempotencyKey())));
+    }
+
+    @Test
+    void announceFailureAfterCapturedPaymentRetriesWithoutInitiatingPaymentAgain() {
+        UcpCheckoutRequest request = requestWithPayment(savedCardPayment(SAVED_METHOD_ID));
+        UcpCheckoutResponse created = service.createCheckout(request, "user-1");
+        UcpOrderCreatedNotifierPort notifier = org.mockito.Mockito.mock(UcpOrderCreatedNotifierPort.class);
+        service.setOrderCreatedNotifier(notifier);
+        when(orderPlacementPort.placeHeadless(any())).thenReturn(
+                new OrderPlacementPort.PlacedOrder("ord-announce", 100L, "VND", "PENDING", Map.of()));
+        when(paymentInitiationPort.initiateSavedCardPayment(eq("ord-announce"), eq("user-1"),
+                eq(SAVED_METHOD_ID), any(String.class), eq(created.id())))
+                .thenReturn(new PaymentInitiationPort.Result(
+                        "pay-announce", "PAID", true, null, null, null, null));
+        doThrow(new IllegalStateException("Order ord-announce is not readable yet; retry to announce it"))
+                .doNothing()
+                .when(notifier).orderCreated(any());
+
+        assertThatThrownBy(() -> service.completeCheckout(created.id(), request, "user-1"))
+                .hasMessageContaining("not readable yet");
+        UcpCheckoutSession reverted = sessionPort.findById(created.id()).orElseThrow();
+        assertThat(reverted.status()).isEqualTo("incomplete");
+        assertThat(reverted.orderId()).isEqualTo("ord-announce");
+
+        UcpCheckoutResponse retried = service.completeCheckout(created.id(), request, "user-1");
+
+        assertThat(retried.status()).isEqualTo("completed");
+        assertThat(retried.order().id()).isEqualTo("ord-announce");
+        verify(orderPlacementPort, times(2)).placeHeadless(argThat(cmd ->
+                cmd instanceof OrderPlacementPort.PlaceCommand c
+                        && created.id().equals(c.idempotencyKey())));
+        verify(paymentInitiationPort, times(1)).initiateSavedCardPayment(
+                any(), any(), any(), any(), any());
+        verify(notifier, times(2)).orderCreated(any());
     }
 
     @Test

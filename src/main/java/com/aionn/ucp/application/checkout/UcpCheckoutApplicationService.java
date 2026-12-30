@@ -34,6 +34,7 @@ import com.aionn.ucp.domain.util.UcpCurrencyUtil;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -68,6 +69,8 @@ public class UcpCheckoutApplicationService {
     private static final String INTERNAL_ACTION_ID = "_ucp_action_id";
     private static final String INTERNAL_INSTRUMENT_ID = "_ucp_instrument_id";
     private static final String INTERNAL_ACTION_KIND = "_ucp_action_kind";
+    private static final String INTERNAL_PAYMENT_CAPTURED = "_ucp_payment_captured";
+    private static final Duration DEFAULT_COMPLETING_TIMEOUT = Duration.ofMinutes(2);
     private static final String ACTION_KIND_THREE_DS = "three_ds";
     private static final String ACTION_KIND_REDIRECT = "redirect";
     private static final String STATUS_INCOMPLETE = "incomplete";
@@ -97,6 +100,9 @@ public class UcpCheckoutApplicationService {
     /** Most units one line item may request; larger quantities are clamped with a quantity_adjusted warning. */
     @org.springframework.beans.factory.annotation.Value("${aionn.ucp.policy.max-line-item-quantity:999}")
     private int maxLineItemQuantity = 999;
+    /** A 'completing' reservation older than this is abandoned (failed process) and can be resumed on retry. */
+    @org.springframework.beans.factory.annotation.Value("${aionn.ucp.checkout.completing-timeout:PT2M}")
+    private Duration completingTimeout = DEFAULT_COMPLETING_TIMEOUT;
 
     private com.aionn.ucp.application.port.out.UcpOrderCreatedNotifierPort orderCreatedNotifier;
 
@@ -448,24 +454,12 @@ public class UcpCheckoutApplicationService {
                 return response;
             }
 
-            if (existing.isCompleteInProgress() || existing.isCompleting()) {
+            boolean resumingAbandonedCompletion = existing.isCompleting()
+                    && isAbandonedCompleting(existing, now);
+            if (existing.isCompleteInProgress() || (existing.isCompleting() && !resumingAbandonedCompletion)) {
                 // 'completing' is an internal durable reservation; never expose it or start
                 // another completion while the accepted request is still in flight.
-                UcpCheckoutSession refreshed = existing.isCompleteInProgress()
-                        ? refreshPendingPayment(existing, now)
-                        : existing;
-                if (refreshed.isCompleted()) {
-                    UcpCheckoutResponse response = buildCheckoutResponse(refreshed);
-                    validateResponseSchema(response);
-                    return response;
-                }
-                if (refreshed.isCanceled()) {
-                    throw new UcpProtocolException(402, "payment_failed",
-                            "Payment authentication failed", SEVERITY_ERROR, PATH_PAYMENT);
-                }
-                UcpCheckoutResponse response = buildCheckoutResponse(refreshed);
-                validateResponseSchema(response);
-                return response;
+                return completionInProgressResponse(existing, now);
             }
 
             if (existing.isCanceled() || existing.isExpired(now)) {
@@ -518,25 +512,44 @@ public class UcpCheckoutApplicationService {
             // Complete Checkout only accepts a checkout that is publicly ready_for_complete
             // (checkout/index.md, Status Values; Complete Checkout). Required information and
             // blocking messages are evaluated with the same derivation used for responses.
-            UcpCheckoutResponse readiness = buildCheckoutResponse(effective);
+            // A resumed reservation may already have placed the order and reserved its stock, so
+            // catalog availability must not block the idempotent placement replay.
+            UcpCheckoutResponse readiness = buildCheckoutResponse(effective, List.of(), !resumingAbandonedCompletion);
             if (!STATUS_READY_FOR_COMPLETE.equals(readiness.status())) {
                 throw notReadyToComplete(effective, readiness.status());
             }
 
-            // Reserve a durable 'completing' state before invoking placeHeadless.
-            UcpCheckoutSession completing = effective.isCompleting() ? effective : effective.withCompleting(now);
-            if (!effective.isCompleting()) {
-                boolean reserved = sessionPort.updateIfMatches(completing, effective.version(), effective.status());
-                if (!reserved) {
-                    Optional<UcpCheckoutSession> latest = sessionPort.findById(checkoutId);
-                    if (latest.isPresent() && latest.get().isCompleted()) {
-                        UcpCheckoutResponse response = buildCheckoutResponse(latest.get());
-                        validateResponseSchema(response);
-                        return response;
-                    }
-                    throw new UcpProtocolException(409, "conflict",
-                            "Checkout session was modified concurrently", SEVERITY_ERROR, PATH_STATUS);
+            // Validate the destination before reserving 'completing' so an invalid address never
+            // leaves the session stuck reserved; reuse the resolved address for the order command.
+            OrderPlacementPort.PlaceCommand.ShippingAddress shippingAddress;
+            try {
+                shippingAddress = resolveShippingAddress(effective);
+            } catch (RuntimeException ex) {
+                if (resumingAbandonedCompletion) {
+                    revertCompleting(existing, now);
                 }
+                throw ex;
+            }
+
+            // Reserve (or reclaim, when abandoned) a durable 'completing' lease before placeHeadless.
+            UcpCheckoutSession completing = effective.withCompleting(now);
+            String expectedReservationStatus = resumingAbandonedCompletion
+                    ? existing.status()
+                    : effective.status();
+            boolean reserved = sessionPort.updateIfMatches(completing, effective.version(),
+                    expectedReservationStatus);
+            if (!reserved) {
+                Optional<UcpCheckoutSession> latest = sessionPort.findById(checkoutId);
+                if (latest.isPresent() && latest.get().isCompleted()) {
+                    UcpCheckoutResponse response = buildCheckoutResponse(latest.get());
+                    validateResponseSchema(response);
+                    return response;
+                }
+                if (latest.isPresent() && (latest.get().isCompleting() || latest.get().isCompleteInProgress())) {
+                    return completionInProgressResponse(latest.get(), now);
+                }
+                throw new UcpProtocolException(409, "conflict",
+                        "Checkout session was modified concurrently", SEVERITY_ERROR, PATH_STATUS);
             }
 
             List<OrderPlacementPort.PlaceCommand.Line> orderLines = completing.items().entrySet().stream()
@@ -546,7 +559,6 @@ public class UcpCheckoutApplicationService {
             String paymentMethodId = stripeFlow
                     ? UcpPaymentHandlers.STRIPE_HANDLER_ID
                     : vnpayFlow ? UcpPaymentHandlers.VNPAY_HANDLER_ID : UcpPaymentHandlers.COD_HANDLER_ID;
-            OrderPlacementPort.PlaceCommand.ShippingAddress shippingAddress = resolveShippingAddress(completing);
 
             List<String> voucherCodes = completing.voucherCodes();
             OrderPlacementPort.PlaceCommand command = new OrderPlacementPort.PlaceCommand(
@@ -576,7 +588,7 @@ public class UcpCheckoutApplicationService {
                                             LinkedHashMap::new))
                             : validated.priceSnapshot();
 
-            if (stripeFlow || vnpayFlow) {
+            if ((stripeFlow || vnpayFlow) && !isPaymentCaptured(completing.payment())) {
                 // Stripe 3DS hands off to a hosted challenge URL; VNPay hands off to its hosted payment page.
                 PaymentInitiationPort.Result paymentResult;
                 try {
@@ -587,7 +599,7 @@ public class UcpCheckoutApplicationService {
                             : paymentInitiationPort.initiateVnpayPayment(
                                     placedOrder.orderId(), completing.userId(), null, checkoutId);
                 } catch (RuntimeException ex) {
-                    revertCompleting(completing, now);
+                    revertCompleting(completing, placedOrder.orderId(), false, now);
                     throw ex;
                 }
                 if (paymentResult == null || !paymentResult.captured()) {
@@ -660,7 +672,14 @@ public class UcpCheckoutApplicationService {
             UcpCheckoutSession completed = completing.withCompleted(placedOrder.orderId(), now, completedPriceSnapshot);
             // Queue the order-created webhook before the completed state is saved: if queueing fails
             // nothing is marked completed and the caller can retry, and once queued the poller owns it.
-            announceOrderCreated(completed);
+            try {
+                announceOrderCreated(completed);
+            } catch (RuntimeException ex) {
+                // Keep the placed order and the captured-payment flag so a retry reconciles through
+                // the idempotent placement replay without charging again.
+                revertCompleting(completing, placedOrder.orderId(), stripeFlow || vnpayFlow, now);
+                throw ex;
+            }
             boolean saved = sessionPort.updateIfMatches(completed, completing.version(), completing.status());
             if (!saved) {
                 // CAS failed: associate the placed order with the latest session and complete it.
@@ -745,14 +764,20 @@ public class UcpCheckoutApplicationService {
             return existing;
         }
         boolean hasUpdates = request.payment() != null;
-        if (!hasUpdates) {
+        if (!hasUpdates && !existing.isCompleting()) {
             return existing;
         }
+        Map<String, Object> payment = request.payment() != null
+                ? preserveCapturedPaymentFlag(existing.payment(), UcpPaymentSanitizer.sanitize(request.payment()))
+                : existing.payment();
+        // A stale 'completing' reservation is evaluated as an incomplete checkout for readiness;
+        // the CAS below still expects the durable 'completing' status to claim the takeover.
+        String effectiveStatus = existing.isCompleting() ? "incomplete" : existing.status();
         return new UcpCheckoutSession(
                 existing.id(),
                 existing.userId(),
                 existing.cartId(),
-                existing.status(),
+                effectiveStatus,
                 existing.currency(),
                 existing.items(),
                 existing.buyer(),
@@ -762,12 +787,50 @@ public class UcpCheckoutApplicationService {
                 now,
                 existing.expiresAt(),
                 existing.priceSnapshot(),
-                request.payment() != null
-                        ? UcpPaymentSanitizer.sanitize(request.payment())
-                        : existing.payment(),
+                payment,
                 existing.fulfillment(),
                 existing.voucherCodes(),
                 existing.version());
+    }
+
+    private Map<String, Object> preserveCapturedPaymentFlag(Map<String, Object> existingPayment,
+            Map<String, Object> sanitizedPayment) {
+        if (existingPayment == null || existingPayment.get(INTERNAL_PAYMENT_CAPTURED) == null) {
+            return sanitizedPayment;
+        }
+        Map<String, Object> copy = sanitizedPayment != null
+                ? new LinkedHashMap<>(sanitizedPayment)
+                : new LinkedHashMap<>();
+        copy.put(INTERNAL_PAYMENT_CAPTURED, existingPayment.get(INTERNAL_PAYMENT_CAPTURED));
+        return copy;
+    }
+
+    private static boolean isPaymentCaptured(Map<String, Object> payment) {
+        return internalValue(payment, INTERNAL_PAYMENT_CAPTURED) != null;
+    }
+
+    private boolean isAbandonedCompleting(UcpCheckoutSession session, Instant now) {
+        Instant reservedAt = session.updatedAt();
+        Duration timeout = completingTimeout != null ? completingTimeout : DEFAULT_COMPLETING_TIMEOUT;
+        return reservedAt == null || !now.isBefore(reservedAt.plus(timeout));
+    }
+
+    private UcpCheckoutResponse completionInProgressResponse(UcpCheckoutSession session, Instant now) {
+        UcpCheckoutSession refreshed = session.isCompleteInProgress()
+                ? refreshPendingPayment(session, now)
+                : session;
+        if (refreshed.isCompleted()) {
+            UcpCheckoutResponse response = buildCheckoutResponse(refreshed);
+            validateResponseSchema(response);
+            return response;
+        }
+        if (refreshed.isCanceled()) {
+            throw new UcpProtocolException(402, "payment_failed",
+                    "Payment authentication failed", SEVERITY_ERROR, PATH_PAYMENT);
+        }
+        UcpCheckoutResponse response = buildCheckoutResponse(refreshed);
+        validateResponseSchema(response);
+        return response;
     }
 
     private List<String> resolveDiscountCodes(UcpCheckoutRequest request, List<String> fallbackCodes) {
@@ -1233,6 +1296,11 @@ public class UcpCheckoutApplicationService {
     }
 
     private UcpCheckoutResponse buildCheckoutResponse(UcpCheckoutSession session, List<UcpMessage> extraMessages) {
+        return buildCheckoutResponse(session, extraMessages, true);
+    }
+
+    private UcpCheckoutResponse buildCheckoutResponse(UcpCheckoutSession session, List<UcpMessage> extraMessages,
+            boolean checkStockAvailability) {
         List<UcpMessage> messages = new ArrayList<>(extraMessages);
         List<String> skuIds = new ArrayList<>(session.items().keySet());
         Map<String, PricingQueryPort.SkuPricing> pricingMap = null;
@@ -1280,7 +1348,11 @@ public class UcpCheckoutApplicationService {
                     imageUrl = productView.imageUrls().get(0);
                 }
                 // An open session reports lines that can no longer be bought (no sellable stock).
-                if (!session.isCompleted() && !session.isCanceled() && isOutOfStock(productView, skuId)) {
+                // Once an order exists its stock is already reserved, so availability must not
+                // block reconciling or completing that placed order.
+                if (checkStockAvailability && session.orderId() == null
+                        && !session.isCompleted() && !session.isCanceled()
+                        && isOutOfStock(productView, skuId)) {
                     messages.add(UcpMessage.error("out_of_stock", "Item is out of stock: " + title,
                             UcpMessage.SEVERITY_REQUIRES_BUYER_INPUT, "$.line_items[" + (itemIndex - 1) + "]"));
                 }
@@ -1542,6 +1614,30 @@ public class UcpCheckoutApplicationService {
         } catch (RuntimeException ignored) {
             // Best-effort recovery; a failed placement leaves no completed order and the
             // session can still expire or be retried.
+        }
+    }
+
+    private void revertCompleting(UcpCheckoutSession completing, String placedOrderId,
+            boolean paymentCaptured, Instant now) {
+        if (!completing.isCompleting()) {
+            return;
+        }
+        try {
+            Map<String, Object> payment = completing.payment();
+            if (paymentCaptured && !isPaymentCaptured(payment)) {
+                Map<String, Object> withFlag = new LinkedHashMap<>();
+                if (payment != null) {
+                    withFlag.putAll(payment);
+                }
+                withFlag.put(INTERNAL_PAYMENT_CAPTURED, "true");
+                payment = withFlag;
+            }
+            String orderId = placedOrderId != null ? placedOrderId : completing.orderId();
+            UcpCheckoutSession reverted = completing.withIncompleteForOrder(orderId, payment, now);
+            sessionPort.updateIfMatches(reverted, completing.version(), completing.status());
+        } catch (RuntimeException ignored) {
+            // Best-effort recovery; the order id and captured-payment flag let a retry reconcile
+            // through the idempotent placement replay.
         }
     }
 

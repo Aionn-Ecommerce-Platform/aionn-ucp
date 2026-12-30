@@ -113,7 +113,7 @@ public class UcpMcpController {
             "status 'complete_in_progress' with a continue_url.",
             "cod (handler_id 'cod', type 'cash', no credential) completes immediately.",
             "Checkout status: complete_checkout is accepted only from ready_for_complete; an incomplete",
-            "checkout needs buyer email and a shipping destination via update_checkout; when status is",
+            "checkout needs line items and a shipping destination via update_checkout; when status is",
             "requires_escalation, show continue_url to the user and resolve the messages before retrying.",
             "Prices are in VND. Report checkout id, order id, status, total and",
             "https://tuantranpro.id.vn/orders/<orderId> when finished.");
@@ -1008,7 +1008,7 @@ public class UcpMcpController {
                         List.of("id", "checkout"))));
         tools.add(tool("complete_checkout",
                 "Place the order and pay with the selected instrument. Requires status ready_for_complete:"
-                        + " add buyer email and a shipping destination with update_checkout first if incomplete,"
+                        + " add items and a shipping destination with update_checkout first if incomplete,"
                         + " or hand off via continue_url when requires_escalation. Payment handlers:"
                         + " vnpay {handler_id:'vnpay', type:'bank'} returns status complete_in_progress with"
                         + " continue_url (print it for the user to pay in a browser, then poll get_checkout);"
