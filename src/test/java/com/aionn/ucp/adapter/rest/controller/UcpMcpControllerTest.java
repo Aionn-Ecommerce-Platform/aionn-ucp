@@ -173,6 +173,28 @@ class UcpMcpControllerTest {
     }
 
     @Test
+    void checkoutToolDescriptionsDescribeActualReadinessRequirements() throws Exception {
+        JsonNode initialize = post("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
+                + "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}");
+        assertThat(initialize.at("/result/instructions").asText())
+                .contains("line items and a shipping destination")
+                .doesNotContain("buyer email");
+
+        JsonNode tools = post("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
+                .at("/result/tools");
+        String completeDescription = null;
+        for (JsonNode tool : tools) {
+            if ("complete_checkout".equals(tool.path("name").asText())) {
+                completeDescription = tool.path("description").asText();
+            }
+        }
+        assertThat(completeDescription)
+                .isNotNull()
+                .contains("items and a shipping destination")
+                .doesNotContain("buyer email");
+    }
+
+    @Test
     void searchCatalogToolDelegatesToCatalogService() throws Exception {
         UcpCatalogSearchResponse response = new UcpCatalogSearchResponse(
                 UcpResponseMetadata.success("2026-08-25"), List.of(), null, null, null, null);

@@ -30,6 +30,9 @@ aionn:
     signature-private-key: ${UCP_SIGNATURE_PRIVATE_KEY:}
     signature-public-key: ${UCP_SIGNATURE_PUBLIC_KEY:}
     payment-handler-environment: ${UCP_PAYMENT_HANDLER_ENVIRONMENT:test}
+    checkout:
+      # A durable 'completing' reservation older than this is treated as abandoned and resumed on retry.
+      completing-timeout: ${UCP_CHECKOUT_COMPLETING_TIMEOUT:PT2M}
     # Guest shopping without credentials and the UCP sample mock payment handler.
     # Both default to off; they are enabled for official conformance-suite runs.
     policy:

@@ -132,6 +132,11 @@ public record UcpCheckoutSession(
     }
 
     public UcpCheckoutSession withIncomplete(Instant now) {
+        return withIncompleteForOrder(orderId, payment, now);
+    }
+
+    public UcpCheckoutSession withIncompleteForOrder(String placedOrderId, Map<String, Object> newPayment,
+            Instant now) {
         return new UcpCheckoutSession(
                 id,
                 userId,
@@ -141,12 +146,12 @@ public record UcpCheckoutSession(
                 items,
                 buyer,
                 context,
-                orderId,
+                placedOrderId != null ? placedOrderId : orderId,
                 createdAt,
                 now,
                 expiresAt,
                 priceSnapshot,
-                payment,
+                newPayment != null ? newPayment : payment,
                 fulfillment,
                 voucherCodes,
                 version + 1);

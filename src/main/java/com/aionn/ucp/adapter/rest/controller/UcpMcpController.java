@@ -112,6 +112,9 @@ public class UcpMcpController {
             "{type:'saved_payment_method', id:'<id>'}: cards without 3DS complete immediately; 3DS returns",
             "status 'complete_in_progress' with a continue_url.",
             "cod (handler_id 'cod', type 'cash', no credential) completes immediately.",
+            "Checkout status: complete_checkout is accepted only from ready_for_complete; an incomplete",
+            "checkout needs line items and a shipping destination via update_checkout; when status is",
+            "requires_escalation, show continue_url to the user and resolve the messages before retrying.",
             "Prices are in VND. Report checkout id, order id, status, total and",
             "https://tuantranpro.id.vn/orders/<orderId> when finished.");
 
@@ -992,8 +995,11 @@ public class UcpMcpController {
                 ucpSchema(false, Map.of("checkout", object("Checkout to create", checkoutFields(true), List.of())),
                         List.of("checkout"))));
         tools.add(tool("get_checkout",
-                "Get checkout session state. For VNPay/3DS complete_in_progress, call this repeatedly to poll;"
-                        + " when status becomes completed it contains order.id, and canceled means payment failed.",
+                "Get checkout session state. Status is incomplete, requires_escalation, ready_for_complete,"
+                        + " complete_in_progress, completed or canceled. When requires_escalation, show"
+                        + " continue_url to the user and inspect messages. For VNPay/3DS complete_in_progress,"
+                        + " call this repeatedly to poll; when status becomes completed it contains order.id,"
+                        + " and canceled means payment failed.",
                 ucpSchema(false, Map.of("id", idProp), List.of("id"))));
         tools.add(tool("update_checkout",
                 "Update checkout session; line_items is required and replaces the current items.",
@@ -1001,7 +1007,9 @@ public class UcpMcpController {
                         "checkout", object("Checkout changes (no id)", checkoutFields(false), List.of("line_items"))),
                         List.of("id", "checkout"))));
         tools.add(tool("complete_checkout",
-                "Place the order and pay with the selected instrument. Payment handlers:"
+                "Place the order and pay with the selected instrument. Requires status ready_for_complete:"
+                        + " add items and a shipping destination with update_checkout first if incomplete,"
+                        + " or hand off via continue_url when requires_escalation. Payment handlers:"
                         + " vnpay {handler_id:'vnpay', type:'bank'} returns status complete_in_progress with"
                         + " continue_url (print it for the user to pay in a browser, then poll get_checkout);"
                         + " stripe_tokenizer pays with a saved Stripe card (thẻ Stripe đã lưu): first call"
